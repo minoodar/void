@@ -1716,6 +1716,10 @@
       };
     },
     exportIdentity: exportIdentity,
+    /* The consent-safe import: the identity entry's Connect action goes through
+       here, never through importIdentity below, so a device that already holds a
+       record is asked before it is replaced. */
+    connectDevice: function (code) { return receiveTransfer(code); },
     importIdentity: function (code) { return importVisitor(code); },
     closeTransfer: closeTransfer,
     closeNotice: closeNotice,

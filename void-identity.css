@@ -1,0 +1,341 @@
+/* ======================================================================
+   Void — the anonymous identity entry, under the fullscreen control.
+
+   One 44×44 glass button in the same top-right column as .vm-corner
+   (fullscreen is the first button there, at top 14 / right 14), one
+   panel under it, one small surface for a pasted code. The transfer
+   surfaces themselves are void-signals-public's own dialogs; nothing
+   here draws a second QR.
+
+   The floor is Chromium 70 (Android TV): no inset, no flex gap, no :has().
+   The first declaration in each pair is the old-engine value; the second
+   is the safe-area-aware one where max()/env() are understood.
+   ====================================================================== */
+
+#void-identity-entry {
+    position: fixed;
+    top: 66px; /* 14 + 44 + 8 */
+    top: calc(max(14px, env(safe-area-inset-top, 0px)) + 52px);
+    right: 14px;
+    right: max(14px, env(safe-area-inset-right, 0px));
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(235, 240, 245, .18);
+    border-radius: 50%;
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .03) 55%, rgba(255, 255, 255, .02)),
+        rgba(var(--vg-tint, 10, 14, 21), .44);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 4px 14px rgba(0, 0, 0, .3);
+    color: rgba(235, 240, 245, .82);
+    cursor: pointer;
+    /* The Galaxy container is pointer-events:none; a control claims its own input. */
+    pointer-events: auto;
+    -webkit-tap-highlight-color: transparent;
+    z-index: 1105;
+    transition: opacity .5s ease, border-color .25s ease, color .25s ease;
+}
+/* Inside the Galaxy the container rule pins children to z-index 2; the ID below
+   is the same shape and outranks it, so the entry stays above the star layer
+   (which is appended after us and would otherwise paint over the disc). The base
+   value already covers the <body> fallback, where the star layer is 950. */
+#void-music-root > #void-identity-entry {
+    z-index: 1105;
+}
+#void-identity-entry:hover {
+    border-color: rgba(246, 200, 106, .5);
+    color: #ffe3a8;
+}
+#void-identity-entry:focus {
+    outline: 1px solid rgba(246, 200, 106, .8);
+    outline-offset: 3px;
+}
+#void-identity-entry[aria-expanded="true"] {
+    border-color: rgba(246, 200, 106, .6);
+    color: #ffe3a8;
+}
+#void-identity-entry .vid-glyph {
+    display: block;
+    width: 22px;
+    height: 22px;
+    margin: 10px auto 0 auto;
+}
+/* Music mode fades .vm-corner as one block; this button sits in the same column
+   and would otherwise be the one control left over a song. Same window, same
+   fade, and unusable while veiled. Deep selector so it beats the ID rule above. */
+#void-music-root.is-quiet #void-identity-entry,
+#void-music-root.is-quiet .vid-panel {
+    opacity: 0;
+    pointer-events: none;
+}
+/* The artwork preview hides the whole corner, fullscreen included; the entry
+   under it goes with the column rather than floating over the cover. */
+#void-music-root.is-art-live #void-identity-entry {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* ---- the panel ---- */
+
+.vid-panel {
+    position: fixed;
+    top: 118px; /* 14 + 44 + 8 (chip) + 44 + 8 */
+    top: calc(max(14px, env(safe-area-inset-top, 0px)) + 104px);
+    /* The site rail is 44px at right 18 and paints above the whole Galaxy root,
+       so the panel opens to the left of that column instead of under it. */
+    right: 66px;
+    right: calc(max(14px, env(safe-area-inset-right, 0px)) + 52px);
+    box-sizing: border-box;
+    width: 304px;
+    max-width: calc(100vw - 88px);
+    max-height: calc(100vh - 144px);
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 14px 14px 12px 14px;
+    border: 1px solid rgba(235, 240, 245, .18);
+    border-radius: 14px;
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02) 34%, rgba(255, 255, 255, 0) 62%),
+        rgba(var(--vg-tint, 10, 14, 21), .62);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 14px 40px rgba(0, 0, 0, .42);
+    color: #eef1f7;
+    pointer-events: auto;
+    z-index: 1105;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity .2s ease, transform .2s ease;
+}
+/* The container rule pins children with an ID plus five :not() classes, which
+   outranks a class selector here. The ID is the same shape the chip uses. */
+#void-music-root > #void-identity-panel {
+    z-index: 1105;
+}
+.vid-panel.is-open {
+    opacity: 1;
+    transform: translateY(0);
+}
+.vid-panel[hidden] {
+    display: none;
+}
+.vid-panel__head {
+    display: block;
+    margin: 0 0 6px 0;
+}
+.vid-panel__title {
+    display: inline-block;
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: .01em;
+}
+.vid-panel__close {
+    float: right;
+    padding: 4px 9px;
+    border: 1px solid rgba(235, 240, 245, .2);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, .06);
+    color: #eef1f7;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+}
+.vid-panel__close:hover {
+    background: rgba(255, 255, 255, .12);
+}
+.vid-panel__close:focus {
+    outline: 1px solid rgba(246, 200, 106, .8);
+    outline-offset: 2px;
+}
+.vid-panel__state {
+    margin: 4px 0 10px 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: rgba(238, 241, 247, .72);
+    unicode-bidi: plaintext;
+}
+.vid-act {
+    display: block;
+    width: 100%;
+    margin: 0 0 8px 0;
+    padding: 10px 12px;
+    border: 1px solid rgba(235, 240, 245, .2);
+    border-radius: 11px;
+    background: rgba(255, 255, 255, .06);
+    color: #eef1f7;
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    cursor: pointer;
+}
+.vid-act:hover {
+    border-color: rgba(246, 200, 106, .5);
+    background: rgba(246, 200, 106, .1);
+}
+.vid-act:focus {
+    outline: 1px solid rgba(246, 200, 106, .8);
+    outline-offset: 2px;
+}
+.vid-act[disabled] {
+    opacity: .55;
+    cursor: default;
+}
+.vid-act__hint {
+    display: block;
+    margin: 2px 0 0 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: rgba(238, 241, 247, .6);
+}
+.vid-panel__note {
+    margin: 6px 0 0 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: rgba(238, 241, 247, .55);
+}
+.vid-status {
+    display: block;
+    margin: 0 0 8px 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgba(255, 227, 168, .92);
+    unicode-bidi: plaintext;
+}
+.vid-status:empty {
+    display: none;
+}
+
+/* ---- one pasted code ---- */
+
+dialog.vid-connect {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+    box-sizing: border-box;
+    width: 380px;
+    max-width: calc(100vw - 28px);
+    max-height: 84vh;
+    margin: 0;
+    padding: 0;
+    border: 1px solid rgba(246, 200, 106, .26);
+    border-radius: 16px;
+    background: rgba(8, 7, 20, .94);
+    color: #eef1f7;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .62);
+    overflow: hidden;
+    z-index: 1220;
+}
+#void-music-root > dialog#vid-connect-dialog {
+    z-index: 1220;
+}
+dialog.vid-connect:not([open]) {
+    display: none;
+}
+dialog.vid-connect::backdrop {
+    background: rgba(2, 2, 8, .72);
+}
+.vid-connect__head {
+    display: block;
+    padding: 14px 16px 0 16px;
+}
+.vid-connect__title {
+    display: block;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: .01em;
+}
+.vid-connect__body {
+    padding: 8px 16px 0 16px;
+}
+.vid-connect__label {
+    display: block;
+    margin: 0 0 6px 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: rgba(238, 241, 247, .72);
+}
+.vid-connect__input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 10px;
+    border: 1px solid rgba(235, 240, 245, .22);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .06);
+    color: #eef1f7;
+    font: inherit;
+    font-size: 13px;
+    letter-spacing: .02em;
+}
+.vid-connect__input:focus {
+    outline: 1px solid rgba(246, 200, 106, .8);
+    outline-offset: 1px;
+}
+.vid-connect__error {
+    display: block;
+    margin: 8px 0 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #ffb4a8;
+    unicode-bidi: plaintext;
+}
+.vid-connect__error:empty {
+    display: none;
+}
+.vid-connect__foot {
+    display: block;
+    padding: 12px 16px 16px 16px;
+    text-align: end;
+}
+.vid-connect__button {
+    margin-left: 8px;
+    padding: 8px 14px;
+    border: 1px solid rgba(235, 240, 245, .22);
+    border-radius: 11px;
+    background: rgba(235, 240, 245, .06);
+    color: #eef1f7;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+/* Connecting changes something; keeping this device does not. Only the action
+   that moves the identity gets the brand ring. */
+.vid-connect__button--primary {
+    border-color: rgba(246, 200, 106, .5);
+    background: rgba(246, 200, 106, .16);
+    color: #ffe3a8;
+}
+.vid-connect__button:hover {
+    background: rgba(246, 200, 106, .14);
+}
+.vid-connect__button:focus {
+    outline: 1px solid rgba(246, 200, 106, .8);
+    outline-offset: 3px;
+}
+.vid-connect__button[disabled] {
+    opacity: .55;
+    cursor: default;
+}
+
+/* ---- small screens ---- */
+
+@media (max-width: 520px) {
+    .vid-panel {
+        width: 288px;
+    }
+}
+
+/* ---- stillness ---- */
+
+@media (prefers-reduced-motion: reduce) {
+    #void-identity-entry,
+    .vid-panel {
+        transition: none !important;
+    }
+    .vid-panel {
+        transform: none;
+    }
+}
