@@ -29,6 +29,9 @@
        take pointer input, so the Galaxy keeps its own clicks. */
     pointer-events: none;
     z-index: 950;
+    /* Music-aware auto-hide fades the whole field with this one property, and the
+       same .5s the stars already use for their own entrance and read states. */
+    transition: opacity .5s ease;
 }
 /* Only when the Galaxy container is missing entirely. */
 .vs-layer--body {
@@ -36,6 +39,24 @@
 }
 .vs-layer[hidden] {
     display: none;
+}
+/* While Music is actively playing the sky steps back: the notification field is the
+   one thing a listener should not be reading over a song. This is presentation only —
+   the stars keep their nodes, their positions and their read state, nothing is
+   dismissed, and the field goes out of the tab order, the hit test and the a11y tree as
+   well as out of the picture.
+   The departure is not left to the transition: a tab whose frames stall mid-fade would
+   otherwise keep the stars reachable. `visibility:hidden` and the star-level
+   `pointer-events` land with the class, so the sky is inert the moment it is veiled,
+   and the fade below is what the eye gets on the way back. */
+.vs-layer.vs-layer--veiled {
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .5s ease;
+}
+/* A star sets `pointer-events: auto` for itself, which a parent's `none` does not undo. */
+.vs-layer.vs-layer--veiled .vs-sig {
+    pointer-events: none;
 }
 
 /* ---- one star ---- */
@@ -609,6 +630,12 @@ dialog.vs-import::backdrop {
     }
     .vs-sig {
         opacity: 1;
+        transition: none;
+    }
+    /* The veil still applies — it is the behaviour, not an animation — it just
+       arrives without a fade. */
+    .vs-layer,
+    .vs-layer.vs-layer--veiled {
         transition: none;
     }
     dialog.vs-reveal {
