@@ -307,6 +307,25 @@ function json(res, status, payload) {
   res.end(body);
 }
 
+/* A real, decodable tone: 8 kHz mono PCM. The music auto-hide suite is defined by
+   *actively playing*, so it cannot be proven on a mocked flag — the browser has to reach
+   the native `playing` event from an actual source. Generated per request instead of
+   committed as a binary test asset. */
+function toneWav(sec) {
+  const rate = 8000, n = rate * sec, body = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const env = 0.6 + 0.4 * Math.sin(2 * Math.PI * 0.7 * (i / rate));
+    body.writeInt16LE(Math.round(32767 * 0.35 * env * Math.sin(2 * Math.PI * 220 * (i / rate))), i * 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0); head.writeUInt32LE(36 + body.length, 4); head.write('WAVE', 8);
+  head.write('fmt ', 12); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36); head.writeUInt32LE(body.length, 40);
+  return Buffer.concat([head, body]);
+}
+
 function readBody(req) {
   return new Promise((done) => {
     let raw = '';
@@ -547,6 +566,20 @@ const server = createServer(async (req, res) => {
       'Cache-Control': 'no-store'
     });
     return res.end();
+  }
+  if (path === '/__tone.wav') {
+    /* ?sec= picks the length in seconds. Any other query makes the URL unique, which is how
+       one generated file becomes several tracks: the player's duplicate check keys on the
+       URL, so an identical address is never queued twice. */
+    const sec = Math.max(1, Math.min(30, Number(url.searchParams.get('sec')) || 4));
+    const buf = toneWav(sec);
+    res.writeHead(200, {
+      'Content-Type': 'audio/wav',
+      'Content-Length': buf.length,
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    });
+    return res.end(buf);
   }
   if (path === '/__reset') {
     rows = seed();

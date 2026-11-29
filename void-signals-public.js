@@ -45,6 +45,11 @@
   var EDGE_PX = 30;
   var RESIZE_DEBOUNCE_MS = 260;
   var GOLDEN = 2.399963229728653;
+  /* Music-aware auto-hide. A track switch makes the engine report a stop for a moment while
+     the next source loads, so an un-veil waits this long after a stop and then re-reads the
+     player. A real pause is only one grace period behind the fade the visitor already sees. */
+  var VEIL_CLASS = 'vs-layer--veiled';
+  var VEIL_GRACE_MS = 450;
 
   /* Interactive chrome a star must never sit on. Measured, not assumed: the
      dock and rail change size with viewport, language and playback state. */
@@ -1041,6 +1046,7 @@
     items: {}, order: [], nodes: {}, profile: {},
     globalSettings: baseSettings(), globalTokens: {}, motionOff: false,
     timer: 0, retryAt: 0, expiry: {}, reveal: null, revealFor: null, mount: 'none',
+    veiled: false, veilTimer: 0,
     lastFocus: null, layerListeners: [], revealListeners: [], transferListeners: [],
     noticeListeners: [],
     /* Identity. The token lives in localStorage and in this field; the rest is this
@@ -1149,6 +1155,45 @@
   function settingsFor(msg) {
     var own = state.profile[msg.id];
     return own || state.globalSettings;
+  }
+
+  /* ---------------- music-aware presentation ---------------- */
+
+  /* The engine's own state, re-read rather than remembered: `playing` is the music element
+     not being paused, and `sessionOwner()` says whether Music holds that element or a
+     Podcast guest does. A guest always has the music element paused, so podcast playback on
+     its own can never answer true here, and this layer never has to guess from an element's
+     existence, a URL, a buffer state or a stale flag. */
+  function musicPlaying() {
+    var vm = global.VoidMusic, st;
+    if (!vm || !vm.getState || !vm.sessionOwner) return false;
+    try {
+      st = vm.getState();
+      return !!(st && st.playing) && vm.sessionOwner() === 'music';
+    } catch (e) {
+      return false; /* an unreadable player is not a reason to hide anybody's messages */
+    }
+  }
+
+  /* One class on the layer: the stars keep their nodes, their places and their read state,
+     and nothing is dismissed, deleted or re-fetched by a veil. */
+  function setVeil(on) {
+    if (!state.host || state.veiled === on) return state.veiled;
+    state.veiled = on;
+    if (on) addClass(state.host, VEIL_CLASS); else removeClass(state.host, VEIL_CLASS);
+    return on;
+  }
+
+  function syncPresentation() {
+    if (state.veilTimer) { global.clearTimeout(state.veilTimer); state.veilTimer = 0; }
+    if (musicPlaying()) return setVeil(true);
+    if (!state.veiled) return setVeil(false);
+    /* Already veiled and the player just reported a stop: hold the sky down for one grace
+       period, then ask the player again. A switch resumes inside it and never flickers. */
+    state.veilTimer = global.setTimeout(function () {
+      state.veilTimer = 0;
+      if (!musicPlaying()) setVeil(false);
+    }, VEIL_GRACE_MS);
   }
 
   function starLabel(msg) {
@@ -1555,6 +1600,12 @@
     loadRead();
     restoreVisitor();
     applyProfile({ profiles: {}, assignments: {} });
+    /* The player already broadcasts every play-state and ownership change, so the sky only
+       listens: no polling, no extra request, and one sync for a page that opens while
+       Music is already running. */
+    on(global, 'voidmusic:playing', syncPresentation, state.layerListeners);
+    on(global, 'voidmusic:ownerchange', syncPresentation, state.layerListeners);
+    syncPresentation();
     on(global, 'resize', onResize, state.layerListeners);
     on(global, 'online', function () { loadFeed(true); }, state.layerListeners);
     on(doc, 'visibilitychange', function () {
@@ -1624,6 +1675,11 @@
       if (Object.prototype.hasOwnProperty.call(state.expiry, k)) global.clearTimeout(state.expiry[k]);
     }
     state.expiry = {};
+    /* The veil lives on the host node, and the host node goes with it, so the remembered
+       flag has to go too: leave it true and a later start() would believe a class that no
+       longer exists is still on the sky. */
+    if (state.veilTimer) { global.clearTimeout(state.veilTimer); state.veilTimer = 0; }
+    state.veiled = false;
     closeReveal();
     if (state.host && state.host.parentNode) state.host.parentNode.removeChild(state.host);
     state.host = null;
