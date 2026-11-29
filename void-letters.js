@@ -1477,6 +1477,7 @@
     add('#void-god-discover', 8, 10);
     add('.vm-corner', 10, 10);
     add('#void-music-root .vm-btn', 10, 10);
+    add('#void-identity-entry', 10, 10);
     add('#void-golden-status', 10, 10);
     add('#void-music-root .vm-meta', 8, 1);
     return out;
