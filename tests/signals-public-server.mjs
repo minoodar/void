@@ -24,6 +24,11 @@ const MIME = {
 let version = 4;
 let now = () => Math.floor(Date.now() / 1000);
 let failMode = 'off';
+/* How long a catalogue read takes to answer, set by /__lag?ms=. A layer that waits on
+   a re-read can only be caught by a fixture able to keep that read waiting; the ticket
+   and the writes are never lagged, so what is slow is exactly what is being measured. */
+let readLag = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let writes = [];
 
 /* Six rows spanning every status, and bodies that carry the URL cases the
@@ -469,10 +474,12 @@ async function handlePublic(req, res, path, query) {
     }, lensOf(identityId)));
   }
   if (path === '/signals/messages') {
+    if (readLag) await sleep(readLag);
     const limit = Math.min(60, Math.max(1, Number(query.get('limit')) || 60));
     return json(res, 200, { ok: true, version, server_time: now(), messages: feed(dismissed).slice(0, limit) });
   }
   if (path === '/signals/state') {
+    if (readLag) await sleep(readLag);
     const body = { ok: true, version, server_time: now(), messages: feed(dismissed), profiles, assignments };
     const lens = visitorLens(req);
     if (lens) body.visitor = lens;
@@ -547,6 +554,7 @@ const server = createServer(async (req, res) => {
     writes = [];
     server.log = [];
     failMode = 'off';
+    readLag = 0;
     visitors = {};
     credentials = {};
     transfers = {};
@@ -555,6 +563,10 @@ const server = createServer(async (req, res) => {
   if (path === '/__fail') {
     failMode = url.searchParams.get('mode') || 'off';
     return json(res, 200, { ok: true, failMode });
+  }
+  if (path === '/__lag') {
+    readLag = Math.max(0, Math.min(60000, Number(url.searchParams.get('ms')) || 0));
+    return json(res, 200, { ok: true, readLag });
   }
   if (path === '/__seed') {
     const b = await readBody(req);

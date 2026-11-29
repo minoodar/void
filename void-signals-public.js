@@ -278,9 +278,15 @@
       /* Re-read rather than patch the sky locally: the server has just moved this
          device onto another identity, and what that identity has dismissed is its
          answer, not ours. From start() the caller reads the feed itself, so the
-         first paint happens once. */
+         first paint happens once.
+         Asked, not waited for — the same way poll() re-reads. Chained in front of the
+         visitor's answer it hung behind a second request that has no timeout anywhere
+         in the transport, and one Production accept lost the "Linked" message that way
+         while the link itself had succeeded (record 19.8.3). Nothing downstream reads
+         this promise, so its only effect is on when the visitor is told. */
       if (refresh === false) return r;
-      return loadFeed(true).then(function () { return r; });
+      loadFeed(true);
+      return r;
     }, function (e) {
       noteError(e && e.message ? e.message : e);
       return { ok: false, code: 'network' };
