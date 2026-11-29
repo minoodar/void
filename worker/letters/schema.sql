@@ -233,3 +233,48 @@ CREATE TRIGGER IF NOT EXISTS star_profiles_update AFTER UPDATE ON star_profiles 
 CREATE TRIGGER IF NOT EXISTS star_profile_assignments_insert AFTER INSERT ON star_profile_assignments BEGIN UPDATE signal_state SET version=version+1 WHERE singleton_id=1; END;
 CREATE TRIGGER IF NOT EXISTS star_profile_assignments_update AFTER UPDATE ON star_profile_assignments BEGIN UPDATE signal_state SET version=version+1 WHERE singleton_id=1; END;
 CREATE TRIGGER IF NOT EXISTS star_profile_assignments_delete AFTER DELETE ON star_profile_assignments BEGIN UPDATE signal_state SET version=version+1 WHERE singleton_id=1; END;
+
+-- Void Signals visitor identity: the portable anonymous principal behind
+-- cross-device dismissal of automatic notifications. Kept equivalent to
+-- migrations/2026-11-28-signal-visitor-identity.sql; the schema-paths test compares
+-- the two effective schemas.
+-- The device token itself is never stored, only its keyed hash, and none of these
+-- tables carries a signal_state trigger: a per-visitor write must not move the
+-- global change counter, or one visitor's dismissal would look like a catalogue
+-- change to every other visitor.
+CREATE TABLE IF NOT EXISTS signal_visitors (
+ identity_id TEXT PRIMARY KEY,               -- opaque 32-hex, server-issued, never reused
+ created_at INTEGER NOT NULL,
+ last_seen_at INTEGER NOT NULL              -- coarse activity, idle retention anchor
+);
+CREATE TABLE IF NOT EXISTS signal_visitor_credentials (
+ credential_hash TEXT PRIMARY KEY,           -- HMAC(token, LETTER_SALT) in the visitor scope
+ identity_id TEXT NOT NULL,                  -- the principal this device currently carries
+ issuer_hash TEXT DEFAULT NULL,              -- keyed network bucket, issuance caps only
+ created_at INTEGER NOT NULL,
+ last_seen_at INTEGER NOT NULL,
+ FOREIGN KEY(identity_id) REFERENCES signal_visitors(identity_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_credentials_identity ON signal_visitor_credentials(identity_id);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_credentials_issuer ON signal_visitor_credentials(issuer_hash, created_at);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_credentials_seen ON signal_visitor_credentials(last_seen_at);
+CREATE TABLE IF NOT EXISTS signal_visitor_dismissals (
+ identity_id TEXT NOT NULL,
+ signal_id TEXT NOT NULL,
+ dismissed_at INTEGER NOT NULL,
+ PRIMARY KEY (identity_id, signal_id),
+ FOREIGN KEY(identity_id) REFERENCES signal_visitors(identity_id) ON DELETE CASCADE,
+ FOREIGN KEY(signal_id) REFERENCES signal_messages(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_dismissals_signal ON signal_visitor_dismissals(signal_id);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_dismissals_time ON signal_visitor_dismissals(dismissed_at);
+CREATE TABLE IF NOT EXISTS signal_visitor_transfers (
+ code_hash TEXT PRIMARY KEY,                 -- HMAC(code, LETTER_SALT) in the transfer scope
+ identity_id TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,                -- short TTL by design
+ used_at INTEGER DEFAULT NULL,               -- NULL until spent
+ FOREIGN KEY(identity_id) REFERENCES signal_visitors(identity_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_transfers_identity ON signal_visitor_transfers(identity_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_transfers_expiry ON signal_visitor_transfers(expires_at);

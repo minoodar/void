@@ -9,6 +9,13 @@
 // and is never stored or logged. The domain prefix keeps the hash spaces
 // independent, so one row can never be matched against another.
 //
+// One more hash space, for automatic publication events rather than for clients:
+//   HMAC-SHA-256(LETTER_SALT, "signals:v1|" + source + "|" + sourceId)
+// Its pre-image is a public source id, never an IP address. It gives every
+// automatic Signal a stable identity so a replayed event collides instead of
+// announcing twice, and so the owning row can be found again without a source
+// column. The salt never leaves the Worker and the id is never derived in the page.
+//
 // The visitor counter lives here too: /visitors/hit and /visitors/stats read the
 // visitors/daily/rate tables of this same database (see migrations).
 
@@ -270,6 +277,14 @@ function clientIp(request) {
 export async function getSenderHash(request, secretSalt) {
   return await hashIp(clientIp(request), secretSalt || DEV_SALT);
 }
+
+/* The automatic-event mechanism, exported for the offline harness. A Worker's
+ * module exports are not reachable over the network — only this file's own code
+ * calls them — and no route is added for them. They are public here because the
+ * idempotency guarantee has to be provable at the statement level, not inferred
+ * from one HTTP call per event, and the publication gate has to be testable for
+ * the states a fresh random source id can never reach on its own. */
+export { signalEventId, autoSignalOf, autoSignalStatement, autoTrackPublicationStatements };
 
 export function validatePayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -1538,8 +1553,14 @@ async function adminDomainUndo(batchId,env,cors) {
 }
 async function adminDomainAccept(request,env,cors){const h=adminHeaders(cors);if(!await domainSchemaReady(env))return json({ok:false,error:'domains_unavailable'},503,h);let b;try{b=await request.json();}catch(_){return json({ok:false,error:'invalid_json'},400,h);}if(!Number.isSafeInteger(b&&b.expected_state_version)||b.expected_state_version<0)return json({ok:false,error:'validation_failed'},400,h);const now=Math.floor(Date.now()/1000);try{const out=await env.DB.batch([env.DB.prepare('DELETE FROM domain_accepted_tracks WHERE EXISTS(SELECT 1 FROM domain_state WHERE singleton_id=1 AND version=?)').bind(b.expected_state_version),env.DB.prepare("INSERT INTO domain_accepted_tracks(track_id,title_snapshot,accepted_at) SELECT t.id,t.title,? FROM tracks t LEFT JOIN track_domains d ON d.track_id=t.id WHERE d.track_id IS NULL AND EXISTS(SELECT 1 FROM domain_state WHERE singleton_id=1 AND version=?)").bind(now,b.expected_state_version),env.DB.prepare("INSERT INTO domain_acceptance(singleton_id,accepted_at,state_version,accepted_count) SELECT 1,?,version,(SELECT COUNT(*) FROM domain_accepted_tracks) FROM domain_state WHERE singleton_id=1 AND version=? ON CONFLICT(singleton_id) DO UPDATE SET accepted_at=excluded.accepted_at,state_version=excluded.state_version,accepted_count=excluded.accepted_count").bind(now,b.expected_state_version)]);if(!changesOf(out[2]))return json({ok:false,error:'stale_snapshot',committed:false},409,h);const snap=await domainSnapshot(env);return json({ok:true,accepted_ids:snap.accepted_ids,state_version:snap.state_version},200,h);}catch(e){return json({ok:false,error:'transaction_failed',committed:false},409,h);}}
 
+/* Track text and Signal text are one contract now: the same two refusals, and
+ * nothing else. Angle brackets pass both, so a legitimate title can no longer
+ * be accepted as a track and then fail as the announcement of that track. A
+ * title longer than the Signal ceiling is excerpted at composition time, which
+ * leaves the stored track title untouched. */
 function validText(value, field, max) {
   if (typeof value !== 'string') return { ok: false, error: field + '_invalid' };
+  if (LONE_SURROGATE_REGEX.test(value)) return { ok: false, error: field + '_invalid' };
   const clean = value.normalize('NFC').trim();
   if (!clean) return { ok: false, error: field + '_required' };
   if (clean.length > max) return { ok: false, error: field + '_too_long' };
@@ -1550,6 +1571,7 @@ function validText(value, field, max) {
 function optionalText(value, field, max) {
   if (value === undefined || value === null || value === '') return { ok: true, value: '' };
   if (typeof value !== 'string') return { ok: false, error: field + '_invalid' };
+  if (LONE_SURROGATE_REGEX.test(value)) return { ok: false, error: field + '_invalid' };
   const clean = value.normalize('NFC').trim();
   if (!clean) return { ok: true, value: '' };
   if (clean.length > max) return { ok: false, error: field + '_too_long' };
@@ -1688,19 +1710,62 @@ async function createTrack(request, env, cors) {
     const id = randomId();
     const data = validated.data;
 
-    await env.DB.prepare(
-      'INSERT INTO tracks (id, title, artist, audio_url, artwork_url, duration, tags, position, created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(
-      id, data.title, data.artist, data.audio_url, data.artwork_url,
-      data.duration, JSON.stringify(data.tags), position, now, now
-    ).run();
+    /* Committing the row IS publication: GET /tracks has no WHERE clause, so a
+       track in the table is a playable track. The Music Signal therefore belongs
+       in the same batch, written before the Track and gating it. One INSERT pair
+       also fixes the emit point — editing a title and swapping an audio URL are
+       the one whole-row UPDATE in mutateTrack, so anything that announced from an
+       UPDATE would re-announce on every administrative save. */
+    const event = await autoSignalOf(env, {
+      source: 'golden_folder',
+      sourceId: id,
+      category: 'music',
+      title: fitSignalText(data.title, SIGNAL_LIMITS.title),
+      body: autoTrackAnnouncement(data)
+    });
+    if (event.error) {
+      // Only a missing LETTER_SALT can reach here in practice; anything the
+      // caller could have caused was already refused by buildTrackPayload.
+      return json({ ok: false, error: event.error }, event.error === 'salt_unavailable' ? 503 : 422, headers);
+    }
 
-    const row = await env.DB.prepare('SELECT * FROM tracks WHERE id = ?').bind(id).first();
-    return json({ ok: true, track: trackFromRow(row, true) }, 201, headers);
+    /* One object of values, used twice: it is exactly what gets written and
+       exactly what gets answered. The response therefore no longer depends on a
+       second read that could arrive after the publication or fail while saying
+       that it succeeded. `tags` stays in its stored JSON form here and is parsed
+       by the same trackFromRow that parses a row read back from the table. */
+    const committed = {
+      id: id,
+      title: data.title,
+      artist: data.artist,
+      audio_url: data.audio_url,
+      artwork_url: data.artwork_url,
+      duration: data.duration,
+      tags: JSON.stringify(data.tags),
+      position: position,
+      created_at: now,
+      updated_at: now
+    };
+
+    const batch = await env.DB.batch(autoTrackPublicationStatements(env, event, committed));
+
+    // Zero means the event could not be written and no eligible row already
+    // carries it, so the Track statement wrote nothing either and the transaction
+    // committed an empty pair. The Galaxy being full is the only reachable cause,
+    // because this request mints its own source id and the gate names the author.
+    if (changesOf(batch[1]) === 0) {
+      return json({ ok: false, error: 'active_limit_reached' }, 409, headers);
+    }
+
+    return json({ ok: true, track: trackFromRow(committed, true) }, 201, headers);
   } catch (e) {
     if (isMissingTracksTable(e)) {
       return json({ ok: false, error: 'tracks_unavailable' }, 503, headers);
+    }
+    // Publishing is now inseparable from announcing, so the signals migration is
+    // a prerequisite for adding a track, not only for reading the Galaxy.
+    if (isMissingSignalsTable(e)) {
+      return json({ ok: false, error: 'signals_unavailable' }, 503, headers);
     }
     throw e;
   }
@@ -1725,7 +1790,12 @@ function createdAtEpochSeconds(value){
   const seconds=Math.floor(milliseconds/1000);
   return Number.isSafeInteger(seconds)?seconds:null;
 }
-async function deleteTrackWithDomainHistory(rawId,env){const old=await env.DB.prepare('SELECT id,title,artist,created_at FROM tracks WHERE id=?').bind(rawId).first();if(!old)return {deleted:0};const createdAtSnapshot=createdAtEpochSeconds(old.created_at);if(createdAtSnapshot===null)return {deleted:0,error:'invalid_created_at'};const bid=domainBatchId(),now=Math.floor(Date.now()/1000);const r=await env.DB.batch([
+async function deleteTrackWithDomainHistory(rawId,env){const old=await env.DB.prepare('SELECT id,title,artist,created_at FROM tracks WHERE id=?').bind(rawId).first();if(!old)return {deleted:0};const createdAtSnapshot=createdAtEpochSeconds(old.created_at);if(createdAtSnapshot===null)return {deleted:0,error:'invalid_created_at'};const bid=domainBatchId(),now=Math.floor(Date.now()/1000);const withdraw=await autoSignalWithdraw(env,'golden_folder',old.id,now);
+// A withdrawal that cannot be computed is not a withdrawal that is unnecessary:
+// without the salt the event id is unknowable, and deleting anyway would leave the
+// announcement in the feed for the rest of its day. Creation already fails
+// closed for the same missing salt, so deletion does too.
+if(withdraw===null)return {deleted:0,error:'salt_unavailable'};const stmts=[
 env.DB.prepare("INSERT INTO domain_audit_batches(batch_id,operation,created_at) VALUES(?,'track_delete',?)").bind(bid,now),
 env.DB.prepare('INSERT INTO domain_audit_targets(batch_id,track_id,track_ref,title_snapshot) VALUES(?,?,?,?)').bind(bid,old.id,old.id,old.title),
 env.DB.prepare('INSERT INTO domain_track_deletions(batch_id,track_id,title_snapshot,artist_snapshot,created_at_snapshot,deleted_at) VALUES(?,?,?,?,?,?)').bind(bid,old.id,old.title,old.artist||'',createdAtSnapshot,now),
@@ -1734,8 +1804,15 @@ env.DB.prepare('DELETE FROM track_domains WHERE track_id=?').bind(old.id),
 env.DB.prepare('DELETE FROM domain_accepted_tracks WHERE track_id=?').bind(old.id),
 env.DB.prepare('UPDATE domain_audit_targets SET track_ref=NULL WHERE track_ref=?').bind(old.id),
 env.DB.prepare('UPDATE domain_audit_changes SET track_ref=NULL WHERE track_ref=?').bind(old.id),
-env.DB.prepare('DELETE FROM tracks WHERE id=?').bind(old.id),
-env.DB.prepare('SELECT changes() AS direct_changes')]);return {deleted:Number(r[9]&&r[9].results&&r[9].results[0]&&r[9].results[0].direct_changes)||0,batch_id:bid};}
+env.DB.prepare('DELETE FROM tracks WHERE id=?').bind(old.id)];
+stmts.push(env.DB.prepare('SELECT changes() AS direct_changes'));
+// The count is read straight after the deletion, before anything else can change
+// rows on this connection, and its position is remembered rather than hard-coded.
+const counted=stmts.length-1;
+// Withdrawal rides in the same batch as the deletion that caused it, so a track
+// can never be gone while its announcement is still being delivered.
+if(withdraw)stmts.push(withdraw);
+const r=await env.DB.batch(stmts);const last=r[counted];return {deleted:Number(last&&last.results&&last.results[0]&&last.results[0].direct_changes)||0,batch_id:bid};}
 async function mutateTrack(rawId, request, env, cors) {
   const headers = adminHeaders(cors);
   if (!env || !env.DB) return json({ ok: false, error: 'unavailable' }, 503, headers);
@@ -1747,6 +1824,7 @@ async function mutateTrack(rawId, request, env, cors) {
     if (request.method === 'DELETE') {
       const result = await deleteTrackWithDomainHistory(rawId,env);
       if(result.error==='invalid_created_at')return json({ok:false,error:'invalid_track_created_at',deleted:0},422,headers);
+      if(result.error==='salt_unavailable')return json({ok:false,error:'signals_unavailable',deleted:0},503,headers);
       if(!result.deleted)return json({ok:true,id:rawId,deleted:0},200,headers);
       return json({ok:true,id:rawId,deleted:result.deleted,audit_batch_id:result.batch_id},200,headers);
     }
@@ -1773,6 +1851,12 @@ async function mutateTrack(rawId, request, env, cors) {
   } catch (e) {
     if (isMissingTracksTable(e)) {
       return json({ ok: false, error: 'tracks_unavailable' }, 503, headers);
+    }
+    // Only the DELETE branch can reach the signals tables, and it does so in the
+    // same batch as the deletion: no track disappears while its announcement
+    // stays live, and no announcement is withdrawn while the track is kept.
+    if (isMissingSignalsTable(e)) {
+      return json({ ok: false, error: 'signals_unavailable' }, 503, headers);
     }
     throw e;
   }
@@ -1839,8 +1923,10 @@ const SIGNAL_ID_REGEX = /^[0-9a-f]{32}$/;
 const MAX_SIGNAL_BODY_BYTES = 8192;
 const SIGNAL_LIMITS = Object.freeze({ title: 120, body: 500, name: 64, actor: 32 });
 const SIGNAL_IMPORTANCES = Object.freeze({ ambient: 1, important: 1 });
+// 'music' and 'podcast' are the automatic categories. The vocabulary lives here,
+// not in a CHECK constraint, exactly as the signals migration intended.
 const SIGNAL_CATEGORIES = Object.freeze({
-  general: 1, release: 1, event: 1, milestone: 1, maintenance: 1
+  general: 1, release: 1, event: 1, milestone: 1, maintenance: 1, music: 1, podcast: 1
 });
 const SIGNAL_ACTIONS = Object.freeze({ publish: 1, schedule: 1, hide: 1, revoke: 1, reopen: 1 });
 const SIGNAL_TARGETS = Object.freeze({
@@ -1890,13 +1976,155 @@ const SIGNAL_SETTINGS_KEYS = Object.freeze(
 const SIGNAL_ELIGIBLE_WHERE =
   "(status = 'active' OR (status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ?))" +
   ' AND (expires_at IS NULL OR expires_at > ?)';
+/* What one slot of SIGNAL_MAX_ACTIVE means: a row visitors can still be shown.
+ * A stored status of 'active' whose window has closed is delivered by nothing —
+ * SIGNAL_ELIGIBLE_WHERE already hides it — so it must not hold a slot either,
+ * otherwise expired announcements from the automatic sources would squeeze the
+ * Galaxy full and start refusing new tracks. Scheduled rows are excluded here as
+ * they always were: they are not published yet, and the materialise step turns
+ * them eligible. One parameter: the same clock the enclosing statement binds. */
+const SIGNAL_CAPACITY_WHERE = "(status = 'active' AND (expires_at IS NULL OR expires_at > ?))";
 const SIGNAL_COLUMNS =
   'id, title, body, category, importance, status, state_version, created_at, updated_at, ' +
   'published_at, scheduled_at, expires_at, profile_id, created_by, metadata';
 const SIGNAL_INSERT_COLUMNS = SIGNAL_COLUMNS;
 
+/* Automatic publication events. An event is the pair (source, canonical source
+ * id); the row that carries it is named by that pair, so the same event can
+ * announce exactly once and the row stays findable for withdrawal without
+ * adding a source column. The lifetime is fixed here rather than per source so
+ * no integration can choose to announce forever, and it is measured from the
+ * publication instant: the statement below writes expires_at = published_at +
+ * TTL, and an administrative edit never recomputes it. 'signals' is the hash
+ * domain; hashIp appends its own ':v1', so a future namespace bump is a new scope. */
+const SIGNAL_EVENT_NS = 'signals';
+// Owner decision 2026-11-28: an automatic announcement lives for 24 hours.
+const SIGNAL_AUTO_TTL_SEC = DAY_SEC;
+const SIGNAL_AUTO_SOURCES = Object.freeze({ golden_folder: 1, podcast: 1 });
+/* The author namespace those sources write into. An announcement is addressed
+ * 'auto:<source>', so "did a machine produce this row?" is answerable from the row
+ * alone — which is exactly what keeps a dismissal automatic-only: an admin's own
+ * message is exempt by construction, not because someone remembered to flag it. */
+const SIGNAL_AUTO_PREFIX = 'auto:';
+
+function signalAutomaticAuthor(createdBy) {
+  if (typeof createdBy !== 'string' || createdBy.indexOf(SIGNAL_AUTO_PREFIX) !== 0) return false;
+  return SIGNAL_AUTO_SOURCES[createdBy.slice(SIGNAL_AUTO_PREFIX.length)] === 1;
+}
+
+// The 32-hex prefix of the event's HMAC is the row id: it satisfies
+// SIGNAL_ID_REGEX, so every existing route, admin filter and public lookup
+// accepts a derived id without knowing it is derived.
+async function signalEventId(env, source, sourceId) {
+  const salt = resolveSalt(env);
+  if (!salt) return null;
+  return (await hashIp(source + '|' + sourceId, salt, SIGNAL_EVENT_NS)).slice(0, 32);
+}
+
+// An excerpt is visible as an excerpt. Silent shortening would misrepresent the
+// source item, so a long title is cut on a code-point boundary and marked.
+function fitSignalText(value, max) {
+  const chars = Array.from(value);
+  if (chars.length <= max) return value;
+  return chars.slice(0, max - 1).join('') + '…';
+}
+
+/* The whole of the shared ingestion interface: validate one automatic event and
+ * bind it to its derived id. It writes nothing — the caller puts the returned
+ * statement in the same batch as its own source write, which is what makes
+ * "published but unannounced" and "announced but unpublished" both impossible. */
+async function autoSignalOf(env, event) {
+  if (!event || SIGNAL_AUTO_SOURCES[event.source] !== 1) return { error: 'source_unknown' };
+  if (typeof event.sourceId !== 'string' || !event.sourceId) return { error: 'source_id_required' };
+  if (SIGNAL_CATEGORIES[event.category] !== 1) return { error: 'category_unknown' };
+  const title = signalText(event.title, 'title', 1, SIGNAL_LIMITS.title);
+  if (title.error) return { error: title.error };
+  const body = signalText(event.body, 'body', 3, SIGNAL_LIMITS.body);
+  if (body.error) return { error: body.error };
+  const actor = signalActor(SIGNAL_AUTO_PREFIX + event.source);
+  if (actor.error) return { error: actor.error };
+  const id = await signalEventId(env, event.source, event.sourceId);
+  if (!id) return { error: 'salt_unavailable' };
+  return { id: id, title: title.value, body: body.value, category: event.category, actor: actor.value };
+}
+
+// The composition is deliberately narrow: what the item is and who made it. No
+// audio URL, no artwork, no position, no administrative field — a public Signal
+// must not carry anything that lets a reader reach inside the playlist. A track
+// title and artist are each capped at 160 units, so this never overflows a body.
+function autoTrackAnnouncement(data) {
+  const named = '“' + data.title + '”';
+  return data.artist
+    ? 'New in the Golden Folder: ' + named + ' by ' + data.artist + '.'
+    : 'New in the Golden Folder: ' + named + '.';
+}
+
+// Mirrors the column order of SIGNAL_COLUMNS, and the value order
+// adminSignalsCreate uses, so an automatic row is indistinguishable in shape
+// from a hand-published one apart from its id and its attribution.
+function autoSignalStatement(env, event, now) {
+  const values = [
+    event.id, event.title, event.body, event.category, 'ambient', 'active', 1,
+    now, now, now, null, now + SIGNAL_AUTO_TTL_SEC, null, event.actor, '{}'
+  ];
+  return env.DB.prepare(
+    'INSERT INTO signal_messages (' + SIGNAL_INSERT_COLUMNS + ') SELECT ' +
+    values.map(() => '?').join(',') +
+    ' WHERE (SELECT COUNT(*) FROM signal_messages WHERE ' + SIGNAL_CAPACITY_WHERE + ') < ' +
+    SIGNAL_MAX_ACTIVE +
+    ' ON CONFLICT(id) DO NOTHING'
+  ).bind(...values, now);
+}
+
+/* The pair that publishes a Golden Folder track, in the order that makes the
+ * invariant structural rather than asserted: the event is written first, and the
+ * Track row is inserted only if a Signal that is actually being delivered now
+ * carries this event. Inside one batch that row is either the one the previous
+ * statement just wrote or, for a deterministic source id, one that already
+ * existed and is still eligible.
+ *
+ * So the two statements agree by construction: if the ceiling blocked the event,
+ * no eligible row exists, this statement writes nothing, and the transaction
+ * commits neither half of the pair. That replaces the post-transaction probe and
+ * compensating DELETE, which needed two more round trips and could themselves
+ * fail after the Track was already committed — the one way a published track
+ * could be left without its announcement. Nothing here reads after the batch and
+ * nothing here undoes anything after the batch. */
+function autoTrackPublicationStatements(env, event, committed) {
+  const now = committed.created_at;
+  const values = [
+    committed.id, committed.title, committed.artist, committed.audio_url, committed.artwork_url,
+    committed.duration, committed.tags, committed.position, committed.created_at, committed.updated_at
+  ];
+  const track = env.DB.prepare(
+    'INSERT INTO tracks (id, title, artist, audio_url, artwork_url, duration, tags, position, created_at, updated_at) ' +
+    'SELECT ' + values.map(() => '?').join(',') + ' ' +
+    'WHERE EXISTS (SELECT 1 FROM signal_messages WHERE id = ? AND created_by = ? AND ' +
+    SIGNAL_ELIGIBLE_WHERE + ')'
+  ).bind(...values, event.id, event.actor, now, now);
+  return [autoSignalStatement(env, event, now), track];
+}
+
+/* Withdrawal walks the same derivation the event was created from, then names
+ * the automatic author in the WHERE clause. A source can therefore only ever
+ * reach the row its own identity produced — never a manual message that happens
+ * to carry similar text. Revoking is terminal, which is what withdrawal means:
+ * the upstream item is gone and cannot be corrected by re-publishing it. */
+async function autoSignalWithdraw(env, source, sourceId, now) {
+  const id = await signalEventId(env, source, sourceId);
+  if (!id) return null;
+  return env.DB.prepare(
+    "UPDATE signal_messages SET status = 'revoked', updated_at = ?, state_version = state_version + 1 " +
+    "WHERE id = ? AND created_by = ? AND status IN ('draft', 'scheduled', 'active', 'hidden')"
+  ).bind(now, id, SIGNAL_AUTO_PREFIX + source);
+}
+
+/* An un-migrated database has to read as "this feature is unavailable", not as a
+ * crash: the visitor tables are the newest family, and a release that deploys the
+ * Worker before the migration is applied must still serve the public feed. The
+ * longer names come first so the alternation cannot settle for a prefix. */
 function isMissingSignalsTable(error) {
-  return /no such table:\s*(signal_messages|star_profiles|star_profile_versions|star_profile_assignments|signal_state)\b/i
+  return /no such table:\s*(signal_visitor_credentials|signal_visitor_dismissals|signal_visitor_transfers|signal_visitors|signal_messages|star_profiles|star_profile_versions|star_profile_assignments|signal_state)\b/i
     .test(String((error && error.message) || error || ''));
 }
 
@@ -1910,14 +2138,18 @@ function signalInt(value) {
   return Number.isFinite(n) ? Math.floor(n) : null;
 }
 
-// Admin-authored content is plain text: control and bidi characters are rejected,
-// storage zero-widths are dropped, text is stored NFC, and angle brackets never
-// enter the corpus so no renderer can be tricked into treating text as structure.
+/* Signal text is data, never structure, and the guarantee is kept where the
+ * rendering happens rather than in the corpus: every consumer writes this text
+ * with textContent, and tests/signals-public-static.test.mjs fails the build if
+ * the public layer ever reaches for innerHTML or eval. So angle brackets are
+ * allowed — refusing them used to reject legitimate titles such as "<3" or a
+ * track named "<Adagio>", and a third-party feed cannot be held to that rule.
+ * What is still refused is what no renderer can display faithfully: lone
+ * surrogates, control and bidi overrides. Zero-widths go, text is stored NFC. */
 function signalText(value, field, min, max) {
   if (typeof value !== 'string') return { error: field + '_must_be_string' };
   if (LONE_SURROGATE_REGEX.test(value)) return { error: 'invalid_unicode' };
   if (CONTROL_OR_BIDI_REGEX.test(value)) return { error: 'control_characters_prohibited' };
-  if (/[<>]/.test(value)) return { error: 'markup_prohibited' };
   const normalized = value.normalize('NFC').replace(STORAGE_ZERO_WIDTH_REGEX, '')
     .replace(/\s+/g, ' ').trim();
   const count = Array.from(normalized).length;
@@ -2052,6 +2284,10 @@ function signalPublicRow(row) {
     importance: row.importance,
     // Iteration-2 renderer compatibility: type is the delivery model.
     type: row.importance,
+    /* Did an integration put this row in the sky? The client needs the answer to
+       decide whether opening it may dismiss anything, and it cannot infer it from
+       this payload, which deliberately carries no created_by. */
+    automatic: signalAutomaticAuthor(row.created_by),
     published_at: signalInt(row.published_at),
     expires_at: signalInt(row.expires_at),
     profile_id: row.profile_id || null,
@@ -2107,12 +2343,18 @@ async function signalProfileConfig(env) {
   return { profiles, assignments };
 }
 
-async function signalEligibleMessages(env, now, limit) {
+/* One page of the public feed. `identityId` is optional and only ever subtracts:
+ * the eligibility predicate below stays the single global authority, and the extra
+ * clause removes the rows this one visitor asked to stop seeing. Nothing is
+ * written, no other visitor's result can change, and the sixty-slot capacity never
+ * notices — a dismissed announcement still holds its global slot for its owner. */
+async function signalEligibleMessages(env, now, limit, identityId) {
   const page = Math.min(SIGNAL_PUBLIC_MAX, Math.max(1, Number(limit) || SIGNAL_PUBLIC_MAX));
   const result = await env.DB.prepare(
     'SELECT ' + SIGNAL_COLUMNS + ' FROM signal_messages WHERE ' + SIGNAL_ELIGIBLE_WHERE +
+    visitorDismissalClause(identityId) +
     ' ORDER BY COALESCE(published_at, created_at) DESC, id ASC LIMIT ' + page
-  ).bind(now, now).all();
+  ).bind(now, now, ...(identityId ? [identityId] : [])).all();
   return ((result && result.results) || []).map(signalPublicRow);
 }
 
@@ -2126,29 +2368,483 @@ function signalsJson(payload, status, cors) {
   return json(payload, status, headers);
 }
 
+/* ---------------------- visitor identity and dismissal ---------------------- */
+
+/* Owner decision 2026-11-28, Option A: a portable anonymous visitor identity.
+ * Dismissing an automatic announcement on one device must hide it on every device
+ * carrying the same identity, for good, without an account and without touching
+ * anybody else's sky. Nothing in this schema could carry that promise: every other
+ * "who" here is an IP-derived HMAC bucket, which changes with the network and dies
+ * with the browser profile.
+ *
+ * The model, and why each piece sits where it does:
+ *   * The device holds a 32-byte random token. It is a bearer credential, so it is
+ *     never logged, never stored, and never appears in a body except the one
+ *     addressed to the device that has just asked for it — and that body is no-store.
+ *   * Storage keys on HMAC-SHA-256(token) in its own hash domain. A dumped table is
+ *     not a bag of spendable identities, and the token is not recoverable from it.
+ *   * identity_id is the principal: server-issued, opaque, and shared by one
+ *     person's devices. Several credentials can carry one identity, so moving an
+ *     identity rebinds a credential without rewriting a single dismissal.
+ *   * Nothing about identity is a function of the client address. The issuer bucket
+ *     is an address-derived HMAC used only to cap how many identities one network
+ *     may mint per hour; it appears in no lookup that decides visibility.
+ *   * A QR carries a transfer ticket, never a credential: single-use, ten-minute,
+ *     stored only as a hash, and it moves one identity rather than accumulating
+ *     rights.
+ *   * Dismissals live beside the catalogue, never inside it: no signal_messages row
+ *     is written, so the global change counter does not move and no capacity slot
+ *     changes.
+ * Without LETTER_SALT none of this can be keyed, so every route here answers 503 and
+ * the client reads the plain unauthenticated feed — dismissal simply stops
+ * persisting, which is exactly the behaviour from before this feature existed. */
+
+const VISITOR_TOKEN_BYTES = 32;
+const VISITOR_TOKEN_REGEX = /^[0-9a-f]{64}$/;
+const VISITOR_CODE_REGEX = /^[0-9a-f]{32}$/;
+const VISITOR_ID_REGEX = /^[0-9a-f]{32}$/;
+// Its own scheme, not the admin's: one credential type can never stand in for the
+// other, so an operator token cannot dismiss as a visitor and a visitor token cannot
+// reach a management route.
+const VISITOR_HEADER_REGEX = /^Visitor\s+([0-9a-f]{64})\s*$/i;
+const VISITOR_HASH_SCOPE = 'visitor';
+const VISITOR_CODE_SCOPE = 'visitor-code';
+const VISITOR_ISSUER_SCOPE = 'visitor-issuer';
+/* Abuse budgets, all of them generous against real use: a visitor mints one
+ * identity, exports a ticket when they deliberately change device, and dismisses at
+ * most a handful of announcements a day. */
+const VISITOR_ISSUE_WINDOW_SEC = 3600;
+const VISITOR_ISSUE_MAX_PER_WINDOW = 20;
+const VISITOR_TRANSFER_TTL_SEC = 600;
+const VISITOR_TRANSFER_MAX_LIVE = 3;
+const VISITOR_TRANSFER_MAX_PER_WINDOW = 6;
+const VISITOR_DISMISS_MAX = 200;
+const VISITOR_DISMISSED_PAGE_MAX = 200;
+/* Retention. An automatic announcement is eligible for 24 hours after publication,
+ * so a dismissal older than that can no longer change what anyone is served; 90 days
+ * keeps the promise with three months of margin. A credential ages out only after
+ * 180 days with no write from that device — which is why last_seen_at moves on POSTs
+ * and never on a read. */
+const VISITOR_DISMISSAL_RETENTION_SEC = 90 * DAY_SEC;
+const VISITOR_CREDENTIAL_IDLE_SEC = 180 * DAY_SEC;
+const VISITOR_TRANSFER_RETIRE_SEC = DAY_SEC;
+
+// A bearer credential deserves more entropy than an identifier: randomId()'s 16
+// bytes name a row, they do not authorise one.
+function randomVisitorToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(VISITOR_TOKEN_BYTES));
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
+/* Exported for the offline harness only, on the precedent above: a Worker's module
+ * exports are not reachable over the network, and the tests have to be able to prove
+ * that the stored key is the hash of the token a client was handed rather than the
+ * token itself. */
+export { randomVisitorToken, visitorTokenHash, visitorCodeHash };
+
+function visitorTokenHash(token, salt) {
+  return hashIp(token, salt, VISITOR_HASH_SCOPE);
+}
+
+function visitorCodeHash(code, salt) {
+  return hashIp(code, salt, VISITOR_CODE_SCOPE);
+}
+
+function visitorTokenFromRequest(request) {
+  const match = VISITOR_HEADER_REGEX.exec(String(request.headers.get('Authorization') || ''));
+  return match && VISITOR_TOKEN_REGEX.test(match[1]) ? match[1].toLowerCase() : null;
+}
+
+// The whole of the per-visitor lens, and the only place it is spelled. It subtracts
+// rows; it never adds one, and it is absent entirely for an anonymous read.
+function visitorDismissalClause(identityId) {
+  return identityId
+    ? ' AND id NOT IN (SELECT signal_id FROM signal_visitor_dismissals WHERE identity_id = ?)'
+    : '';
+}
+
+/* Resolves a presented credential to the identity it carries, or to nothing.
+ * Strictly read-only: a public GET must not become a write, so activity is recorded
+ * by the POST handlers instead. An unparseable or unknown token is not an error but
+ * an anonymous request — a device whose credential has aged out gets a fresh
+ * identity on its next issue rather than a failure it can do nothing about. */
+async function resolveVisitor(request, env) {
+  const token = visitorTokenFromRequest(request);
+  if (!token) return null;
+  const salt = resolveSalt(env);
+  if (!salt) return null;
+  const credentialHash = await visitorTokenHash(token, salt);
+  let row;
+  try {
+    row = await env.DB.prepare(
+      'SELECT identity_id, last_seen_at FROM signal_visitor_credentials WHERE credential_hash = ?'
+    ).bind(credentialHash).first();
+  } catch (e) {
+    // A database where the visitor tables have not been created yet reads as
+    // anonymous, so the ordinary public feed still works for the very same request
+    // made without a header.
+    if (isMissingSignalsTable(e)) return null;
+    throw e;
+  }
+  if (!row || typeof row.identity_id !== 'string' || !VISITOR_ID_REGEX.test(row.identity_id)) return null;
+  return {
+    identityId: row.identity_id,
+    credentialHash: credentialHash,
+    lastSeenAt: Number(row.last_seen_at) || 0
+  };
+}
+
+async function visitorRequire(request, env, cors, now) {
+  if (!resolveSalt(env)) return { response: signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors) };
+  const visitor = await resolveVisitor(request, env);
+  if (!visitor) return { response: signalsJson({ ok: false, error: 'visitor_required' }, 401, cors) };
+  return { visitor: visitor };
+}
+
+// Once a minute is enough to tell an active device from an abandoned one, and a busy
+// visitor should not rewrite the same second on every action.
+function visitorTouchStatement(env, visitor, now) {
+  if (visitor.lastSeenAt >= now - 60) return null;
+  return env.DB.prepare('UPDATE signal_visitor_credentials SET last_seen_at = ? WHERE credential_hash = ? AND last_seen_at < ?')
+    .bind(now, visitor.credentialHash, now - 60);
+}
+
+/* Bounded storage, swept on the write paths rather than by a job: every statement
+ * removes only rows that can no longer matter, each anchored on an indexed column.
+ * The order is the point — credentials age out first, then the bookkeeping of any
+ * identity left without one, then the identity itself, so no child row is ever
+ * stranded pointing at a deleted parent.
+ * A live unspent ticket is the one thing a sweep must never take: it is the only way
+ * back to an identity whose devices all went idle, so the identity, its dismissal
+ * history and the ticket are kept together until the ticket itself ages out. */
+function visitorRetentionStatements(env, now) {
+  const orphan = 'SELECT v.identity_id FROM signal_visitors v WHERE NOT EXISTS ' +
+    '(SELECT 1 FROM signal_visitor_credentials c WHERE c.identity_id = v.identity_id)';
+  // Identities a still-scannable ticket could bring back to life.
+  const reclaimable = 'SELECT identity_id FROM signal_visitor_transfers ' +
+    'WHERE used_at IS NULL AND expires_at > ?';
+  return [
+    env.DB.prepare('DELETE FROM signal_visitor_transfers WHERE expires_at < ?').bind(now - VISITOR_TRANSFER_RETIRE_SEC),
+    env.DB.prepare('DELETE FROM signal_visitor_dismissals WHERE dismissed_at < ?').bind(now - VISITOR_DISMISSAL_RETENTION_SEC),
+    env.DB.prepare('DELETE FROM signal_visitor_credentials WHERE last_seen_at < ?').bind(now - VISITOR_CREDENTIAL_IDLE_SEC),
+    // Spent tickets are history, not a route back: once a device has claimed one it
+    // may go, even while its identity is momentarily credential-less.
+    env.DB.prepare('DELETE FROM signal_visitor_transfers WHERE used_at IS NOT NULL AND identity_id IN (' + orphan + ')'),
+    env.DB.prepare('DELETE FROM signal_visitor_dismissals WHERE identity_id IN (' + orphan +
+      ') AND identity_id NOT IN (' + reclaimable + ')').bind(now),
+    env.DB.prepare('DELETE FROM signal_visitors WHERE created_at < ? AND NOT EXISTS ' +
+      '(SELECT 1 FROM signal_visitor_credentials c WHERE c.identity_id = signal_visitors.identity_id) AND ' +
+      'identity_id NOT IN (' + reclaimable + ')')
+      .bind(now - VISITOR_CREDENTIAL_IDLE_SEC, now)
+  ];
+}
+
+async function visitorDismissalState(env, identityId) {
+  const row = await env.DB.prepare(
+    'SELECT COUNT(*) AS dismissed_count, MAX(dismissed_at) AS latest ' +
+    'FROM signal_visitor_dismissals WHERE identity_id = ?'
+  ).bind(identityId).first();
+  /* Neither number alone is monotonic, so a device compares the pair: an insert
+   * moves the count, and even a second dismissal in the same second as the newest
+   * one still moves it, while a retention sweep moves the count the other way. This
+   * is the per-identity marker the global signal_state.version deliberately cannot
+   * be — one visitor's click must never look like a change to the shared catalogue,
+   * and a version that only counts catalogue changes cannot tell a second device
+   * that the first one has just dismissed something. */
+  return {
+    dismissed_count: Number((row && row.dismissed_count) || 0),
+    dismissal_version: Number((row && row.latest) || 0)
+  };
+}
+
+/* ------------------------------- POST routes ------------------------------- */
+
+async function visitorIssue(request, env, cors, now) {
+  const salt = resolveSalt(env);
+  if (!salt) return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+  const existing = await resolveVisitor(request, env);
+  if (existing) {
+    // Presenting a credential that already resolves is a renew, not a mint: the same
+    // dismissals come back and nothing new is created, so a client that calls this
+    // on every load cannot inflate the identity table.
+    const touch = visitorTouchStatement(env, existing, now);
+    await env.DB.batch(visitorRetentionStatements(env, now).concat(touch ? [touch] : []));
+    const state = await visitorDismissalState(env, existing.identityId);
+    return signalsJson({
+      ok: true, renewed: true, identity_id: existing.identityId,
+      dismissed_count: state.dismissed_count, dismissal_version: state.dismissal_version,
+      server_time: now
+    }, 200, cors);
+  }
+  const token = randomVisitorToken();
+  const credentialHash = await visitorTokenHash(token, salt);
+  const issuerHash = await hashIp(clientIp(request), salt, VISITOR_ISSUER_SCOPE);
+  const identityId = randomId();
+  const retention = visitorRetentionStatements(env, now);
+  // The cap is inside the INSERT rather than in a check before it: two devices
+  // behind one network arriving in the same second must not both pass a counted
+  // test and mint past the limit together.
+  const mintIdentity = env.DB.prepare(
+    'INSERT INTO signal_visitors (identity_id, created_at, last_seen_at) SELECT ?, ?, ? ' +
+    'WHERE (SELECT COUNT(*) FROM signal_visitor_credentials WHERE issuer_hash = ? AND created_at >= ?) < ?'
+  ).bind(identityId, now, now, issuerHash, now - VISITOR_ISSUE_WINDOW_SEC, VISITOR_ISSUE_MAX_PER_WINDOW);
+  const mintCredential = env.DB.prepare(
+    'INSERT INTO signal_visitor_credentials (credential_hash, identity_id, issuer_hash, created_at, last_seen_at) ' +
+    'SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM signal_visitors WHERE identity_id = ?)'
+  ).bind(credentialHash, identityId, issuerHash, now, now, identityId);
+  const out = await env.DB.batch(retention.concat([mintIdentity, mintCredential]));
+  if (!changesOf(out[retention.length])) {
+    return signalsJson({ ok: false, error: 'too_many_identities', retry_after: VISITOR_ISSUE_WINDOW_SEC }, 429, cors);
+  }
+  if (!changesOf(out[retention.length + 1])) {
+    return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+  }
+  // The only place the token exists outside the device: a no-store body, addressed
+  // to the caller that just asked, after its hash has already been written.
+  return signalsJson({
+    ok: true, renewed: false, identity_id: identityId, visitor_token: token,
+    dismissed_count: 0, dismissal_version: 0, server_time: now
+  }, 201, cors);
+}
+
+async function visitorExport(request, env, cors, now) {
+  const guard = await visitorRequire(request, env, cors, now);
+  if (guard.response) return guard.response;
+  const visitor = guard.visitor;
+  const code = randomId();
+  const codeHash = await visitorCodeHash(code, resolveSalt(env));
+  const expiresAt = now + VISITOR_TRANSFER_TTL_SEC;
+  const retention = visitorRetentionStatements(env, now);
+  const mint = env.DB.prepare(
+    'INSERT INTO signal_visitor_transfers (code_hash, identity_id, created_at, expires_at) SELECT ?, ?, ?, ? ' +
+    'WHERE (SELECT COUNT(*) FROM signal_visitor_transfers WHERE identity_id = ? AND used_at IS NULL AND expires_at > ?) < ? ' +
+    'AND (SELECT COUNT(*) FROM signal_visitor_transfers WHERE identity_id = ? AND created_at >= ?) < ?'
+  ).bind(codeHash, visitor.identityId, now, expiresAt,
+    visitor.identityId, now, VISITOR_TRANSFER_MAX_LIVE,
+    visitor.identityId, now - VISITOR_ISSUE_WINDOW_SEC, VISITOR_TRANSFER_MAX_PER_WINDOW);
+  const out = await env.DB.batch(retention.concat([mint]));
+  if (!changesOf(out[retention.length])) {
+    return signalsJson({ ok: false, error: 'transfer_limit', retry_after: VISITOR_ISSUE_WINDOW_SEC }, 429, cors);
+  }
+  return signalsJson({ ok: true, transfer_code: code, expires_at: expiresAt, server_time: now }, 201, cors);
+}
+
+/* Import spends a ticket and moves the identity it names onto the device making the
+ * call — either the credential it already holds, or a freshly minted one when it has
+ * none, which is the ordinary case for a new handset scanning the QR.
+ * The spend runs in a transaction of its own and the binding only starts after it,
+ * because every statement in a D1 batch executes whether the one before it changed
+ * anything or not: a replay of a ticket somebody already spent would fail its own
+ * spend, then happily satisfy "was this ticket spent?" and bind the forged device to
+ * the victim's identity. Consuming first therefore has to decide the whole request.
+ * The cost of that ordering is that a failure in the second transaction leaves a
+ * spent ticket with no device attached; the code is single-use by design, so the
+ * owner simply exports a fresh one. Nothing about that is a security loss, and no
+ * amount of retrying can turn it into one. */
+async function visitorImport(request, env, cors, now) {
+  const salt = resolveSalt(env);
+  if (!salt) return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+  const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!parsed.ok) return signalsJson({ ok: false, error: parsed.error }, parsed.status, cors);
+  const value = (parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) ? parsed.value : {};
+  const code = typeof value.transfer_code === 'string' ? value.transfer_code.trim().toLowerCase() : '';
+  if (!VISITOR_CODE_REGEX.test(code)) return signalsJson({ ok: false, error: 'invalid_transfer' }, 400, cors);
+  const codeHash = await visitorCodeHash(code, salt);
+  const presenter = await resolveVisitor(request, env);
+  const issuerHash = await hashIp(clientIp(request), salt, VISITOR_ISSUER_SCOPE);
+  const token = presenter ? null : randomVisitorToken();
+  const credentialHash = presenter ? presenter.credentialHash : await visitorTokenHash(token, salt);
+  const spendSql = 'UPDATE signal_visitor_transfers SET used_at = ? WHERE code_hash = ? ' +
+    'AND used_at IS NULL AND expires_at > ?';
+  // A brand-new credential is a mint, so it pays into the same hourly budget as
+  // POST /signals/visitor; rebinding a device that already has one creates nothing
+  // and is charged nothing.
+  const spend = presenter
+    ? env.DB.prepare(spendSql).bind(now, codeHash, now)
+    : env.DB.prepare(spendSql + ' AND (SELECT COUNT(*) FROM signal_visitor_credentials WHERE issuer_hash = ? AND created_at >= ?) < ?')
+        .bind(now, codeHash, now, issuerHash, now - VISITOR_ISSUE_WINDOW_SEC, VISITOR_ISSUE_MAX_PER_WINDOW);
+  const probe = env.DB.prepare('SELECT COUNT(*) AS recent FROM signal_visitor_credentials WHERE issuer_hash = ? AND created_at >= ?')
+    .bind(issuerHash, now - VISITOR_ISSUE_WINDOW_SEC);
+  // The credential row cannot exist before the identity it names does, so the row is
+  // written first and only then pointed at. The sweep below deliberately never deletes
+  // an identity a live ticket still names, which makes this an insurance statement
+  // rather than a routine one: it is what keeps the bind true in a database somebody
+  // has cleaned up by hand.
+  const rearm = env.DB.prepare(
+    'INSERT OR IGNORE INTO signal_visitors (identity_id, created_at, last_seen_at) ' +
+    'SELECT t.identity_id, ?, ? FROM signal_visitor_transfers t WHERE t.code_hash = ?'
+  ).bind(now, now, codeHash);
+  const carriedIdentity = '(SELECT identity_id FROM signal_visitor_transfers WHERE code_hash = ?)';
+  const spent = '(SELECT used_at FROM signal_visitor_transfers WHERE code_hash = ?) IS NOT NULL';
+  const bind = presenter
+    ? env.DB.prepare('UPDATE signal_visitor_credentials SET identity_id = ' + carriedIdentity + ', last_seen_at = ? ' +
+        'WHERE credential_hash = ? AND ' + spent)
+        .bind(codeHash, now, presenter.credentialHash, codeHash)
+    : env.DB.prepare('INSERT INTO signal_visitor_credentials (credential_hash, identity_id, issuer_hash, created_at, last_seen_at) ' +
+        'SELECT ?, ' + carriedIdentity + ', ?, ?, ? WHERE ' + spent)
+        .bind(credentialHash, codeHash, issuerHash, now, now, codeHash);
+  const retention = visitorRetentionStatements(env, now);
+  // Transaction one consumes the ticket and nothing else. Whatever it changes, it
+  // changes for this request alone: the UPDATE only matches while used_at is still
+  // NULL, so two devices presenting the same code cannot both get past this point.
+  const consumed = await env.DB.batch(retention.concat(presenter ? [spend] : [probe, spend]));
+  if (!changesOf(consumed[consumed.length - 1])) {
+    if (!presenter) {
+      const probeRow = ((consumed[retention.length].results || [])[0]) || {};
+      if (Number(probeRow.recent || 0) >= VISITOR_ISSUE_MAX_PER_WINDOW) {
+        return signalsJson({ ok: false, error: 'too_many_identities', retry_after: VISITOR_ISSUE_WINDOW_SEC }, 429, cors);
+      }
+    }
+    // One answer for unknown, already spent and expired. A ticket that has stopped
+    // working must not report which of those it is, or export becomes a probe for
+    // whether somebody else has scanned it yet.
+    return signalsJson({ ok: false, error: 'invalid_transfer' }, 400, cors);
+  }
+  // Transaction two binds a device to the identity that ticket named. Splitting it
+  // from the spend is what makes a replay impossible: in D1 every statement in a
+  // batch runs whether the one before it changed anything or not, so a replayed code
+  // would have failed its own spend and still satisfied "has this ticket been spent",
+  // handing an unrelated device the victim's identity. The spent gate stays here for
+  // the same reason in reverse — the pair is only ever correct together.
+  try {
+    await env.DB.batch(presenter ? [bind] : [rearm, bind]);
+  } catch (e) {
+    if (!isMissingSignalsTable(e)) throw e;
+    return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+  }
+  // Read back rather than echo, and rather than trusting a change count: a device
+  // that imports the ticket belonging to the identity it already carries writes the
+  // same value it already had, and SQLite reports that as zero rows changed even
+  // though the binding is exactly right. The absence of the credential afterwards is
+  // the only failure this path can actually have.
+  const carried = await env.DB.prepare(
+    'SELECT identity_id FROM signal_visitor_credentials WHERE credential_hash = ?'
+  ).bind(credentialHash).first();
+  if (!carried || typeof carried.identity_id !== 'string' || !VISITOR_ID_REGEX.test(carried.identity_id)) {
+    return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+  }
+  const state = await visitorDismissalState(env, carried.identity_id);
+  return signalsJson({
+    ok: true, identity_id: carried.identity_id, visitor_token: token,
+    dismissed_count: state.dismissed_count, dismissal_version: state.dismissal_version,
+    server_time: now
+  }, 200, cors);
+}
+
+async function visitorDismiss(request, env, cors, now) {
+  const guard = await visitorRequire(request, env, cors, now);
+  if (guard.response) return guard.response;
+  const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!parsed.ok) return signalsJson({ ok: false, error: parsed.error }, parsed.status, cors);
+  const value = (parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) ? parsed.value : {};
+  const id = typeof value.id === 'string' ? value.id.trim().toLowerCase() : '';
+  if (!SIGNAL_ID_REGEX.test(id)) return signalsJson({ ok: false, error: 'invalid_id' }, 400, cors);
+  const identityId = guard.visitor.identityId;
+  // The author list is derived from the approved sources, so a future integration
+  // inherits the same rule and a hand-written admin message stays outside it without
+  // anybody remembering to exclude it here.
+  const authors = Object.keys(SIGNAL_AUTO_SOURCES).map(source => SIGNAL_AUTO_PREFIX + source);
+  const retention = visitorRetentionStatements(env, now);
+  // Eligibility, not existence: the same predicate that decides what a visitor can be
+  // served decides what they can dismiss. A withdrawn, retired, unpublished or
+  // not-yet-due message is nothing anybody clicked, so it accumulates no record and
+  // the storage one visitor can force stays bounded by what is actually on screen.
+  const insert = env.DB.prepare(
+    'INSERT INTO signal_visitor_dismissals (identity_id, signal_id, dismissed_at) SELECT ?, ?, ? ' +
+    'WHERE (SELECT COUNT(*) FROM signal_visitor_dismissals WHERE identity_id = ?) < ? ' +
+    'AND EXISTS (SELECT 1 FROM signal_messages WHERE id = ? AND created_by IN (' +
+    authors.map(() => '?').join(', ') + ') AND ' + SIGNAL_ELIGIBLE_WHERE + ') ' +
+    'ON CONFLICT(identity_id, signal_id) DO NOTHING'
+  ).bind(identityId, id, now, identityId, VISITOR_DISMISS_MAX, id, ...authors, now, now);
+  await env.DB.batch(retention.concat([insert]));
+  // Deliberately uniform. Unknown id, revoked id, a manual message, a repeat click
+  // and a visitor over budget all answer the same way, so this route cannot be used
+  // to find out whether an id exists — the same reason the message GET is uniform —
+  // and it says nothing at all about whether the target was automatic. Whether the
+  // click was recorded is not this client's business: it hides the star locally and
+  // the identity's own list is the long-term record.
+  return signalsJson({ ok: true, server_time: now }, 202, cors);
+}
+
+/* -------------------------------- GET state -------------------------------- */
+
+async function visitorStateResponse(env, cors, now, identityId) {
+  const result = await env.DB.prepare(
+    'SELECT signal_id FROM signal_visitor_dismissals WHERE identity_id = ? ' +
+    'ORDER BY dismissed_at DESC, signal_id ASC LIMIT ' + VISITOR_DISMISSED_PAGE_MAX
+  ).bind(identityId).all();
+  const state = await visitorDismissalState(env, identityId);
+  // Bounded by VISITOR_DISMISS_MAX, which is the per-identity dismissal cap, so this
+  // page is the complete record rather than a window that could hide a dismissal and
+  // resurrect a notification the visitor already closed.
+  return signalsJson({
+    ok: true, identity_id: identityId,
+    dismissed_signal_ids: ((result && result.results) || []).map(row => row.signal_id),
+    dismissed_count: state.dismissed_count, dismissal_version: state.dismissal_version,
+    server_time: now
+  }, 200, cors);
+}
+
 async function signalsPublic(request, url, env, cors) {
   if (!env || !env.DB) return signalsJson({ ok: false, error: 'signals_unavailable' }, 503, cors);
   const path = url.pathname;
-  if (request.method !== 'GET') return signalsJson({ ok: false, error: 'method_not_allowed' }, 405, cors);
   const now = signalNowSec();
   try {
+    if (request.method === 'POST') {
+      // Only these four exist, and none of them is reachable without either a
+      // credential or a ticket: there is no unauthenticated dismissal write.
+      if (path === '/signals/visitor') return await visitorIssue(request, env, cors, now);
+      if (path === '/signals/visitor/export') return await visitorExport(request, env, cors, now);
+      if (path === '/signals/visitor/import') return await visitorImport(request, env, cors, now);
+      if (path === '/signals/visitor/dismiss') return await visitorDismiss(request, env, cors, now);
+      /* Every other POST target is either a read-only resource or nothing. A
+       * resource that exists answers 405 exactly as it did before any write route
+       * existed here, which is the contract a client could already have been built
+       * on; an unknown path stays 404 rather than pretending to be a resource that
+       * merely dislikes the verb. PUT/DELETE/PATCH never reach this branch, so the
+       * four routes above remain the whole of the public write surface. */
+      if (path === '/signals' || path === '/signals/version' || path === '/signals/messages' ||
+          path.indexOf('/signals/messages/') === 0 || path === '/signals/profile' ||
+          path === '/signals/state') {
+        return signalsJson({ ok: false, error: 'method_not_allowed' }, 405, cors);
+      }
+      return signalsJson({ ok: false, error: 'not_found' }, 404, cors);
+    }
+    if (request.method !== 'GET') return signalsJson({ ok: false, error: 'method_not_allowed' }, 405, cors);
+    /* One optional lens over an unchanged catalogue. A request whose credential
+     * resolves sees its own dismissals subtracted and carries a per-identity marker
+     * back; every other request gets exactly the response this endpoint gave before
+     * identities existed, which is what keeps the API contract intact. */
+    const visitor = await resolveVisitor(request, env);
+    const identityId = visitor ? visitor.identityId : null;
     if (path === '/signals/version') {
-      return signalsJson({ ok: true, version: await signalVersionOf(env) }, 200, cors);
+      const body = { ok: true, version: await signalVersionOf(env) };
+      if (identityId) body.visitor = await visitorDismissalState(env, identityId);
+      return signalsJson(body, 200, cors);
+    }
+    if (path === '/signals/visitor') {
+      if (!resolveSalt(env)) return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
+      if (!identityId) return signalsJson({ ok: false, error: 'visitor_required' }, 401, cors);
+      return await visitorStateResponse(env, cors, now, identityId);
     }
     if (path === '/signals/messages') {
       return signalsJson({
         ok: true, version: await signalVersionOf(env),
-        messages: await signalEligibleMessages(env, now, url.searchParams.get('limit'))
+        messages: await signalEligibleMessages(env, now, url.searchParams.get('limit'), identityId)
       }, 200, cors);
     }
     if (path.indexOf('/signals/messages/') === 0) {
       const id = decodeURIComponent(path.slice('/signals/messages/'.length));
       if (!SIGNAL_ID_REGEX.test(id)) return signalsJson({ ok: false, error: 'invalid_id' }, 400, cors);
       const row = await env.DB.prepare(
-        'SELECT ' + SIGNAL_COLUMNS + ' FROM signal_messages WHERE id = ? AND ' + SIGNAL_ELIGIBLE_WHERE
-      ).bind(id, now, now).first();
-      // One code for "not visible to you": hidden, revoked, expired and unknown
-      // must not be distinguishable, or the feed leaks admin state.
+        'SELECT ' + SIGNAL_COLUMNS + ' FROM signal_messages WHERE id = ? AND ' + SIGNAL_ELIGIBLE_WHERE +
+        visitorDismissalClause(identityId)
+      ).bind(id, now, now, ...(identityId ? [identityId] : [])).first();
+      // One code for "not visible to you": hidden, revoked, expired, unknown and now
+      // dismissed-by-you must not be distinguishable, or the feed leaks admin state —
+      // and a dismissal must never look like a revocation to anybody else.
       if (!row) return signalsJson({ ok: false, error: 'message_not_available' }, 404, cors);
       return signalsJson({ ok: true, version: await signalVersionOf(env), message: signalPublicRow(row) }, 200, cors);
     }
@@ -2156,7 +2852,10 @@ async function signalsPublic(request, url, env, cors) {
       const config = await signalProfileConfig(env);
       const body = { ok: true, version: await signalVersionOf(env), server_time: now };
       Object.assign(body, config);
-      if (path === '/signals/state') body.messages = await signalEligibleMessages(env, now, url.searchParams.get('limit'));
+      if (identityId) body.visitor = await visitorDismissalState(env, identityId);
+      if (path === '/signals/state') {
+        body.messages = await signalEligibleMessages(env, now, url.searchParams.get('limit'), identityId);
+      }
       return signalsJson(body, 200, cors);
     }
     return signalsJson({ ok: false, error: 'not_found' }, 404, cors);
@@ -2300,11 +2999,15 @@ async function adminSignalsCreate(request, env, cors) {
     let sql = 'INSERT INTO signal_messages (' + SIGNAL_INSERT_COLUMNS + ') SELECT ' +
       values.map(() => '?').join(',');
     // The ceiling lives inside the statement, so two concurrent admins cannot both
-    // slip past a count-then-insert pair.
+    // slip past a count-then-insert pair, and it counts what a visitor can still be
+    // shown, so an announcement whose window has closed no longer reserves a slot.
+    const params = values.slice();
     if (requested === 'active') {
-      sql += " WHERE (SELECT COUNT(*) FROM signal_messages WHERE status = 'active') < " + SIGNAL_MAX_ACTIVE;
+      sql += ' WHERE (SELECT COUNT(*) FROM signal_messages WHERE ' + SIGNAL_CAPACITY_WHERE + ') < ' +
+        SIGNAL_MAX_ACTIVE;
+      params.push(now);
     }
-    const inserted = await env.DB.prepare(sql).bind(...values).run();
+    const inserted = await env.DB.prepare(sql).bind(...params).run();
     if (changesOf(inserted) === 0) {
       return json({ ok: false, error: 'active_limit_reached' }, 409, headers);
     }
