@@ -27,6 +27,7 @@ For a database at the historical pre-admin baseline, apply migrations in this ex
 6. 2026-11-05-reconcile-golden-folder.sql
 7. 2026-11-05-secret-ink.sql
 8. 2026-11-12-music-domains.sql
+9. 2026-11-28-signal-visitor-identity.sql
 
 Do not run this chain against a fresh database initialized from schema.sql.
 

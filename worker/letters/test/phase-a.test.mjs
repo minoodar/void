@@ -2467,8 +2467,13 @@ await test('signals: content stays plain text and bounded', async () => {
   const env = createEnv();
   const markup = await sigAdmin(env, '/admin/signals/messages', 'POST',
     sigMessage({ body: 'inject <script>alert(1)</script> please' }));
-  equal(markup.status, 400, 'markup rejected');
-  equal(markup.data.error, 'markup_prohibited', 'markup error code');
+  equal(markup.status, 201, 'angle brackets are text, not a refusal');
+  equal(markup.data.message.body, 'inject <script>alert(1)</script> please',
+    'markup survives verbatim as stored text; inertness is the renderer job');
+  const heart = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ title: '<3 a heart', body: 'a legitimate bracket-bearing title' }));
+  equal(heart.status, 201, 'a title the old rule refused is now accepted');
+  equal(heart.data.message.title, '<3 a heart', 'nothing is escaped or rewritten');
   const control = await sigAdmin(env, '/admin/signals/messages', 'POST',
     sigMessage({ body: 'hidden  direction ‮text' }));
   equal(control.status, 400, 'control and bidi characters rejected');
@@ -2730,6 +2735,1351 @@ await test('signals: the active ceiling and the public page bound hold', async (
   const junk = await call(env, '/signals/messages?limit=abc');
   equal(junk.status, 200, 'a malformed limit still serves the capped feed');
   equal(junk.data.messages.length, 60, 'malformed limit falls back to the cap');
+});
+
+// ---------------------------------------------------------------------------
+// Automatic publication events: Golden Folder -> Music Signal
+//
+// These speak the two languages the mechanism is made of: the HTTP route an
+// operator uses, and the statement the Worker actually runs. The second is
+// reachable here only because a Worker's module exports are not a network
+// surface -- nothing in this file can be called from a browser.
+// ---------------------------------------------------------------------------
+
+const AUTO_TTL = 24 * 60 * 60;
+
+async function addTrack(env, overrides = {}) {
+  return call(env, '/admin/tracks', {
+    method: 'POST', origin: null, headers: adminAuth(), body: trackBody(overrides)
+  });
+}
+
+await test('events: a new Golden Folder track publishes exactly one Music Signal', async () => {
+  const env = createEnv();
+  equal(tableRows(env, 'signal_messages').length, 0, 'the signals table starts empty');
+  const before = await call(env, '/signals/version');
+
+  const made = await addTrack(env, { title: 'First Light', artist: 'Reza' });
+  equal(made.status, 201, 'the track was published');
+  const rows = tableRows(env, 'signal_messages');
+  equal(rows.length, 1, 'exactly one Signal row for one new track');
+  const row = rows[0];
+  equal(row.category, 'music', 'category is music');
+  equal(row.status, 'active', 'delivered immediately, never left sitting as a draft');
+  equal(row.importance, 'ambient', 'an automatic event stays quiet; only the operator raises the volume');
+  equal(row.created_by, 'auto:golden_folder', 'attributed to the source, not to a person');
+  equal(row.metadata, '{}', 'no presentation invented on the visitor`s behalf');
+  equal(row.profile_id, null, 'no Star Profile attached');
+  equal(row.state_version, 1, 'a fresh row is at version one');
+  equal(row.published_at, row.created_at, 'publication is creation');
+  equal(row.scheduled_at, null, 'not scheduled');
+  equal(row.expires_at, row.published_at + AUTO_TTL, 'eligibility ends 24 hours after publication');
+  equal(row.title, 'First Light', 'the title is the track title');
+  assert(row.body.indexOf('First Light') > -1, 'the body names the track');
+  assert(row.body.indexOf('Reza') > -1, 'the body names the artist');
+  assert(/^[0-9a-f]{32}$/.test(row.id), 'the derived id keeps the shape every Signal id has');
+  equal(row.audio_url, undefined, 'the Signal row has no audio column to leak into');
+  assert(row.body.indexOf('example.com') === -1, 'the announcement never copies the audio URL');
+  equal(row.id, await worker.signalEventId(env, 'golden_folder', made.data.track.id),
+    'the id is derived from the source identity alone');
+
+  const after = await call(env, '/signals/version');
+  equal(Number(after.data.version), Number(before.data.version) + 1, 'the change counter moved exactly once');
+  const feed = await call(env, '/signals/messages');
+  const delivered = feed.data.messages.filter(m => m.id === row.id);
+  equal(delivered.length, 1, 'the event reaches public delivery');
+  equal(Object.keys(delivered[0]).sort().join(','),
+    'automatic,body,category,expires_at,id,importance,metadata,profile_id,published_at,title,type',
+    'the public payload keeps the shape the Notification Center already renders, plus ' +
+    'the one field a visitor needs to know whether opening this may dismiss anything');
+  equal(delivered[0].automatic, true, 'an announcement says so, because created_by is not public');
+});
+
+await test('events: the id is a function of source and source id, so a replayed event collides', async () => {
+  const env = createEnv();
+  const shape = { source: 'golden_folder', sourceId: 'gf-adagio', category: 'music', title: 'Adagio', body: 'Adagio is new.' };
+  const first = await worker.autoSignalOf(env, shape);
+  equal(first.error, undefined, 'a well-formed event is accepted');
+  equal(first.actor, 'auto:golden_folder', 'the actor is the source, never a caller-supplied label');
+  const again = await worker.autoSignalOf(env, Object.assign({}, shape, { title: 'Adagio (remaster)' }));
+  equal(again.id, first.id, 'different text for the same source identity is the same event');
+  const otherSource = await worker.autoSignalOf(env, Object.assign({}, shape, { source: 'podcast' }));
+  assert(otherSource.id !== first.id, 'the same id under another source is another event');
+  const otherTrack = await worker.autoSignalOf(env, Object.assign({}, shape, { sourceId: 'gf-ave-maria' }));
+  assert(otherTrack.id !== first.id, 'a different track is a different event');
+  assert(first.id !== 'gf-adagio', 'the source id is not reused as the event id');
+
+  const twice = await env.DB.batch([
+    worker.autoSignalStatement(env, first, SIG_NOW),
+    worker.autoSignalStatement(env, first, SIG_NOW)
+  ]);
+  equal(twice[0].meta.changes, 1, 'the first statement inserts');
+  equal(twice[1].meta.changes, 0, 'the replay collides instead of erroring');
+  equal(tableRows(env, 'signal_messages').length, 1, 'a replay cannot announce the same event twice');
+});
+
+await test('events: the ingestion helper refuses anything that is not an approved automatic source', async () => {
+  const env = createEnv();
+  const ok = { source: 'golden_folder', sourceId: 'a'.repeat(32), category: 'music', title: 'A title', body: 'An announcement.' };
+  equal((await worker.autoSignalOf(env, ok)).error, undefined, 'golden_folder is an approved source');
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, {
+    source: 'podcast', category: 'podcast'
+  }))).error, undefined, 'podcast is approved and shares this one mechanism');
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, { source: 'browser' }))).error,
+    'source_unknown', 'a source outside the allowlist is refused');
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, { category: 'breaking' }))).error,
+    'category_unknown', 'an unknown category is refused');
+  equal((await worker.autoSignalOf(env, { source: 'golden_folder', category: 'music', title: 'A title', body: 'An announcement.' })).error,
+    'source_id_required', 'an event with no source identity is refused');
+});
+
+await test('events: event text keeps the Signal contract it already had', async () => {
+  const env = createEnv();
+  const ok = { source: 'golden_folder', sourceId: 'a'.repeat(32), category: 'music', title: 'A title', body: 'An announcement.' };
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, { title: '   ' }))).error,
+    'title_too_short', 'a blank title is refused');
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, { body: 'ab' }))).error,
+    'body_too_short', 'a two-character body is refused');
+  equal((await worker.autoSignalOf(env, Object.assign({}, ok, { body: 42 }))).error,
+    'body_must_be_string', 'a non-string body is refused before it reaches SQL');
+  const spaced = await worker.autoSignalOf(env, Object.assign({}, ok, { title: '  Two   spaces  ' }));
+  equal(spaced.title, 'Two spaces', 'whitespace collapses exactly as admin text does');
+});
+
+await test('events: administrative saves after publication never emit another Signal', async () => {
+  const env = createEnv({ MUSIC_DOMAINS_ENABLED: '1' });
+  const made = await addTrack(env, { title: 'First Light', artist: 'Reza' });
+  const id = made.data.track.id;
+  const events = () => tableRows(env, 'signal_messages').filter(r => r.created_by === 'auto:golden_folder').length;
+  equal(events(), 1, 'the insertion itself announced once');
+
+  const renamed = await call(env, '/admin/tracks/' + id, {
+    method: 'PUT', origin: null, headers: adminAuth(), body: { title: 'First Light (reprise)' }
+  });
+  equal(renamed.status, 200, 'a title correction is a normal save');
+  equal(events(), 1, 'a metadata update emits no new Signal');
+
+  const replaced = await call(env, '/admin/tracks/' + id, {
+    method: 'PUT', origin: null, headers: adminAuth(), body: { audio_url: 'https://example.com/audio/take-two.mp3' }
+  });
+  equal(replaced.status, 200, 'an audio replacement is a normal save');
+  equal(replaced.data.track.audio_url, 'https://example.com/audio/take-two.mp3', 'the new audio is live');
+  equal(events(), 1, 'a new audio URL is not a new publication');
+
+  const domain = await call(env, '/admin/domain-classifications', {
+    method: 'POST', origin: null, headers: adminAuth(), body: { operation: 'add', items: [{ id: id, domains: ['flow'] }] }
+  });
+  equal(domain.status, 200, 'the domain assignment applied');
+  equal(events(), 1, 'a domain reassignment emits no new Signal');
+
+  const ids = (await call(env, '/tracks', { ip: nextIp() })).data.tracks.map(t => t.id);
+  const reordered = await call(env, '/admin/tracks/reorder', {
+    method: 'POST', origin: null, headers: adminAuth(), body: { ids: ids.slice().reverse() }
+  });
+  equal(reordered.status, 200, 'the playlist reordered');
+  equal(events(), 1, 'reordering emits no new Signal');
+
+  const row = tableRows(env, 'signal_messages').filter(r => r.created_by === 'auto:golden_folder')[0];
+  equal(row.state_version, 1, 'the announcement is left completely alone by an administrative save');
+  equal(row.title, 'First Light', 'it keeps the text of the moment it announced');
+  equal(row.published_at, row.created_at, 'publication time is still the insertion itself');
+  equal(row.expires_at, row.published_at + AUTO_TTL,
+    'and the 24-hour window is still measured from that publication, not from the saves');
+});
+
+await test('events: deleting a track withdraws its own Signal and nothing else', async () => {
+  const env = createEnv();
+  const a = await addTrack(env, { title: 'Aurora', artist: 'Nova' });
+  const b = await addTrack(env, {
+    title: 'Meridian', artist: 'Nova', audio_url: 'https://example.com/audio/meridian.mp3'
+  });
+  const echo = 'New in the Golden Folder: Aurora by Nova.';
+  const manual = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ status: 'active', title: echo, body: echo }));
+  equal(manual.status, 201, 'a manual message that says the same words is allowed');
+  const idA = await worker.signalEventId(env, 'golden_folder', a.data.track.id);
+  const idB = await worker.signalEventId(env, 'golden_folder', b.data.track.id);
+  const before = tableRows(env, 'signal_messages').filter(r => r.id === idA)[0].state_version;
+
+  const removed = await call(env, '/admin/tracks/' + a.data.track.id, {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(removed.status, 200, 'delete status');
+  equal(removed.data.deleted, 1, 'the deletion count still counts the track, not the withdrawal');
+  const rows = tableRows(env, 'signal_messages');
+  equal(rows.filter(r => r.id === idA)[0].status, 'revoked', 'its own announcement was withdrawn');
+  equal(rows.filter(r => r.id === idB)[0].status, 'active', 'another track`s announcement is untouched');
+  equal(rows.filter(r => r.id === manual.data.message.id)[0].status, 'active',
+    'a manual message with identical text survives the deletion');
+  equal(rows.filter(r => r.id === idA)[0].state_version, before + 1, 'the withdrawal is a real state change');
+  const feed = await call(env, '/signals/messages');
+  assert(!feed.data.messages.some(m => m.id === idA), 'the withdrawn event left public delivery');
+  assert(feed.data.messages.some(m => m.id === idB), 'the surviving event is still delivered');
+  assert(feed.data.messages.some(m => m.id === manual.data.message.id), 'the manual message is still delivered');
+  equal((await call(env, '/signals/messages/' + idA)).status, 404,
+    'a withdrawn event answers like an unknown one');
+});
+
+await test('events: withdrawal is idempotent and not blocked by an admin hide', async () => {
+  const env = createEnv();
+  const made = await addTrack(env, { title: 'Vela', artist: 'Nova' });
+  const id = await worker.signalEventId(env, 'golden_folder', made.data.track.id);
+  const event = () => tableRows(env, 'signal_messages').filter(r => r.id === id)[0];
+  const hidden = await sigAdmin(env, '/admin/signals/messages/' + id + '/transition', 'POST', { action: 'hide' });
+  equal(hidden.status, 200, 'the operator hid the announcement');
+  const version = event().state_version;
+
+  const removed = await call(env, '/admin/tracks/' + made.data.track.id, {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(removed.status, 200, 'a hidden event does not block the deletion');
+  equal(event().status, 'revoked', 'withdrawal reaches the row whatever state it was left in');
+  const again = await call(env, '/admin/tracks/' + made.data.track.id, {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(again.data.deleted, 0, 'the repeat delete reports absence');
+  equal(event().state_version, version + 1, 'the repeat delete did not touch the row again');
+
+  const seeded = await call(env, '/admin/tracks/gf-adagio', {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(seeded.status, 200, 'a seeded track that predates events deletes normally');
+  equal(seeded.data.deleted, 1, 'and still counts as one track');
+  equal(tableRows(env, 'signal_messages').filter(r => r.status === 'revoked').length, 1,
+    'no other row was touched by any of these deletions');
+});
+
+await test('events: when the Signal cannot be written the Track is not published either', async () => {
+  const env = createEnv();
+  env.__raw.exec('DROP TABLE signal_messages');
+  const broken = await addTrack(env, { title: 'Orphan', artist: 'Nova' });
+  equal(broken.status, 503, 'the batch failing is a server problem, not a silent success');
+  equal(broken.data.error, 'signals_unavailable', 'and it is named honestly');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'the transaction rolled back, so no track survived it');
+});
+
+await test('events: the active ceiling refuses the pair instead of publishing a track nobody will hear about', async () => {
+  const env = createEnv();
+  for (let i = 0; i < 60; i += 1) {
+    const made = await sigAdmin(env, '/admin/signals/messages', 'POST',
+      sigMessage({ status: 'active', title: 'Busy ' + i }));
+    equal(made.status, 201, 'filled the ceiling ' + i);
+  }
+  const blocked = await addTrack(env, { title: 'Parked', artist: 'Nova' });
+  equal(blocked.status, 409, 'the ceiling is reported');
+  equal(blocked.data.error, 'active_limit_reached', 'as an explicit limit, not as a generic failure');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'no track was left without its event');
+  equal(tableRows(env, 'signal_messages').length, 60, 'and no row squeezed past the ceiling');
+});
+
+await test('events: legitimate punctuation survives the track and the Signal unchanged', async () => {
+  const env = createEnv();
+  const titles = [
+    '<Adagio>', 'A < B > C', '<3', 'Requiem for <a> & “quoted”', 'آوا کهکشان', '🎧🎹 duo', 'nº 5, op. 63'
+  ];
+  for (const title of titles) {
+    const made = await addTrack(env, { title: title, artist: 'Nova' });
+    equal(made.status, 201, 'accepted as a track title: ' + title);
+    equal(made.data.track.title, title, 'the playlist stored it verbatim: ' + title);
+  }
+  const rows = tableRows(env, 'signal_messages');
+  equal(rows.length, titles.length, 'one announcement per new track');
+  for (let i = 0; i < titles.length; i += 1) {
+    equal(rows[i].title, titles[i], 'the Signal title is the track title, verbatim: ' + titles[i]);
+  }
+  const listing = await sigAdmin(env, '/admin/signals/messages');
+  equal(listing.status, 200, 'the admin list reads back');
+  equal(listing.data.items.filter(i => i.title === '<Adagio>').length, 1, 'angle brackets round-trip through admin');
+  const feed = await call(env, '/signals/messages');
+  equal(feed.data.messages.filter(m => m.title === '<3').length, 1, 'and through the public feed');
+  equal(JSON.parse(JSON.stringify(rows.map(r => r.title))).join('|'), titles.join('|'),
+    'nothing was escaped, entity-encoded or silently rewritten');
+});
+
+await test('events: what no renderer can display is refused on both surfaces alike', async () => {
+  const env = createEnv();
+  for (const title of ['Alert\u0000', 'bidi \u202e override', '\u001B escape']) {
+    const track = await addTrack(env, { title: title, artist: 'Nova' });
+    equal(track.status, 400, 'refused as a track title: ' + JSON.stringify(title));
+    equal(track.data.error, 'title_invalid', 'with the track error code');
+    const signal = await sigAdmin(env, '/admin/signals/messages', 'POST', sigMessage({ title: title }));
+    equal(signal.status, 400, 'refused as a Signal title too: ' + JSON.stringify(title));
+  }
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'no control-character title reached the playlist');
+  equal(tableRows(env, 'signal_messages').length, 0, 'and none reached the Signals table');
+
+  const surrogate = await addTrack(env, { title: 'x\ud800y', artist: 'Nova' });
+  const stored = surrogate.status === 201 ? surrogate.data.track.title : '';
+  assert(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(stored),
+    'a lone surrogate never survives in a stored title, whatever layer caught it');
+});
+
+await test('events: a long title is excerpted for the Signal, never truncated in the playlist', async () => {
+  const env = createEnv();
+  const long = 'A'.repeat(160);
+  const made = await addTrack(env, { title: long, artist: 'Nova' });
+  equal(made.status, 201, 'the playlist ceiling still applies, not the Signal ceiling');
+  equal(made.data.track.title.length, 160, 'the track keeps all 160 units');
+  const row = tableRows(env, 'signal_messages')[0];
+  equal(Array.from(row.title).length, 120, 'the Signal respects its own 120-codepoint ceiling');
+  assert(row.title.endsWith('A'.repeat(119) + '…'), 'the excerpt is marked, not silently cut');
+  assert(made.data.track.title.indexOf('…') === -1, 'the mark exists only in the announcement');
+  const body = await addTrack(env, { title: 'B'.repeat(160), artist: 'C'.repeat(160) });
+  equal(body.status, 201, 'a full-length title and artist still announce');
+  assert(body.data.track.artist.length === 160, 'artist keeps its own ceiling');
+  assert(Array.from(tableRows(env, 'signal_messages')[1].body).length <= 500,
+    'and the announcement body stays inside the Signal body ceiling');
+  const tooLong = await addTrack(env, { title: 'A'.repeat(161) });
+  equal(tooLong.status, 400, 'the track ceiling is unchanged by all of this');
+  equal(tooLong.data.error, 'title_too_long', 'title_too_long as before');
+});
+
+await test('events: excerpting cuts at a character boundary, never inside an emoji', async () => {
+  const env = createEnv();
+  const mixed = '\u{1F3A7}'.repeat(39) + 'a'.repeat(82);
+  equal(mixed.length, 160, 'exactly at the playlist ceiling in UTF-16 units');
+  equal(Array.from(mixed).length, 121, 'one codepoint past the Signal ceiling');
+  const made = await addTrack(env, { title: mixed, artist: 'Nova' });
+  equal(made.status, 201, 'the track published');
+  const row = tableRows(env, 'signal_messages')[0];
+  equal(row.title, '\u{1F3A7}'.repeat(39) + 'a'.repeat(80) + '…', 'the Signal excerpt is whole characters');
+  assert(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(row.title), 'no orphan half of a pair was left behind');
+  const zw = 'A' + String.fromCharCode(0x200B) + 'B';
+  const zwsp = await addTrack(env, { title: zw, artist: 'Nova' });
+  equal(zwsp.status, 201, 'a zero-width does not block the track');
+  equal(zwsp.data.track.title, zw, 'the playlist keeps what it was given');
+  equal(tableRows(env, 'signal_messages')[1].title, 'AB',
+    'the Signal strips it, exactly as admin Signal text always has');
+});
+
+await test('events: without a salt the automatic path fails closed instead of inventing an id', async () => {
+  const env = createEnv({ LETTER_SALT: null, ENVIRONMENT: 'production' });
+  equal(await worker.signalEventId(env, 'golden_folder', 'a'.repeat(32)), null, 'no id, no guess');
+  equal((await worker.autoSignalOf(env, {
+    source: 'golden_folder', sourceId: 'a'.repeat(32), category: 'music', title: 'A title', body: 'An announcement.'
+  })).error, 'salt_unavailable', 'the event itself is refused');
+  const made = await addTrack(env, { title: 'Unanchored', artist: 'Nova' });
+  equal(made.status, 503, 'the operator is told the publication could not be completed');
+  equal(made.data.error, 'salt_unavailable', 'and why');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'no track was published without its event');
+  equal(tableRows(env, 'signal_messages').length, 0, 'no un-anchored Signal exists to be found later');
+  const blocked = await call(env, '/admin/tracks/gf-adagio', {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(blocked.status, 503, 'deletion cannot be completed blind either');
+  equal(blocked.data.error, 'signals_unavailable', 'reported as the same outage');
+  equal(blocked.data.deleted, 0, 'and it says plainly that nothing was deleted');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'the playlist is left exactly as it was');
+});
+
+await test('events: an announcement retires after 24 hours without anyone withdrawing it', async () => {
+  const env = createEnv();
+  const made = await addTrack(env, { title: 'Brief', artist: 'Nova' });
+  const id = await worker.signalEventId(env, 'golden_folder', made.data.track.id);
+  const row = tableRows(env, 'signal_messages').filter(r => r.id === id)[0];
+  equal(row.expires_at, row.published_at + AUTO_TTL, 'the window is 24 hours from publication');
+  ageSignal(env, id, 'expires_at', row.published_at - 1);
+  const feed = await call(env, '/signals/messages');
+  assert(!feed.data.messages.some(m => m.id === id), 'a past window is not delivered');
+  equal((await call(env, '/signals/messages/' + id)).status, 404, 'nor fetched by id');
+  const listed = await sigAdmin(env, '/admin/signals/messages');
+  const shown = listed.data.items.filter(i => i.id === id)[0];
+  equal(shown.status, 'active', 'the row was never rewritten, only its window closed');
+  equal(shown.expired, true, 'and the admin list says it expired');
+  equal(shown.eligible, false, 'with the public answer, not a guess');
+  equal(shown.created_by, 'auto:golden_folder', 'still attributable to the track that made it');
+  const removed = await call(env, '/admin/tracks/' + made.data.track.id, {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(removed.status, 200, 'deleting the track afterwards still works');
+  equal(tableRows(env, 'signal_messages').filter(r => r.id === id)[0].status, 'revoked',
+    'and the withdrawal is not blocked by an expiry it never needed');
+});
+
+await test('events: a replayed event collides, a genuinely repeated publication announces again', async () => {
+  const env = createEnv();
+  const one = await addTrack(env, { title: 'Twice', artist: 'Nova' });
+  const two = await addTrack(env, { title: 'Twice', artist: 'Nova' });
+  equal(one.status, 201, 'first submission');
+  equal(two.status, 201, 'second submission');
+  assert(one.data.track.id !== two.data.track.id,
+    'the playlist has no natural key, so a resubmitted form is a second track');
+  const rows = tableRows(env, 'signal_messages');
+  equal(rows.length, 2, 'and each publication has its own event');
+  assert(rows[0].id !== rows[1].id, 'the two events have two ids');
+  const replay = await env.DB.batch([worker.autoSignalStatement(env, {
+    id: rows[0].id, title: rows[0].title, body: rows[0].body, category: 'music', actor: 'auto:golden_folder'
+  }, SIG_NOW)]);
+  equal(replay[0].meta.changes, 0, 'replaying the first event against itself adds nothing');
+  const del = await call(env, '/admin/tracks/' + one.data.track.id, {
+    method: 'DELETE', origin: null, headers: adminAuth()
+  });
+  equal(del.status, 200, 'deleting the first track');
+  const after = tableRows(env, 'signal_messages');
+  equal(after.filter(r => r.status === 'revoked').length, 1, 'withdrew exactly one event');
+  equal(after.filter(r => r.status === 'active').length, 1, 'the other is still live');
+});
+
+/* Filling the Galaxy is the only way to reach the ceiling, and the ceiling is a
+ * count, so these tests need real rows. State that an operator's action cannot
+ * produce but a clock can — an expired window, a stored status — is moved with
+ * the same direct-update helper the expiry tests already use. */
+async function fillSignals(env, count) {
+  const ids = [];
+  for (let i = 0; i < count; i += 1) {
+    const made = await sigAdmin(env, '/admin/signals/messages', 'POST',
+      sigMessage({ status: 'active', title: 'Fill ' + i }));
+    equal(made.status, 201, 'filled a slot ' + i);
+    ids.push(made.data.message.id);
+  }
+  return ids;
+}
+
+function retireSignals(env, at) {
+  env.__raw.prepare('UPDATE signal_messages SET expires_at = ?').run(at);
+}
+
+function retireSomeSignals(env, at, count) {
+  env.__raw.prepare('UPDATE signal_messages SET expires_at = ? WHERE id IN ' +
+    "(SELECT id FROM signal_messages WHERE status = 'active' AND expires_at IS NULL LIMIT ?)").run(at, count);
+}
+
+function restateSignals(env, status) {
+  env.__raw.prepare('UPDATE signal_messages SET status = ?').run(status);
+}
+
+function restateSomeSignals(env, status, count) {
+  env.__raw.prepare('UPDATE signal_messages SET status = ? WHERE id IN ' +
+    "(SELECT id FROM signal_messages WHERE status = 'active' LIMIT ?)").run(status, count);
+}
+
+const eligibleRows = env => tableRows(env, 'signal_messages')
+  .filter(r => r.status === 'active' && (r.expires_at === null || r.expires_at > SIG_NOW)).length;
+
+await test('events: an expired announcement frees the slot it was holding', async () => {
+  const env = createEnv();
+  const first = await addTrack(env, { title: 'Dusk', artist: 'Nova' });
+  equal(first.status, 201, 'the track published with its event');
+  await fillSignals(env, 59);
+  equal(tableRows(env, 'signal_messages').length, 60, 'sixty stored rows, the ceiling exactly');
+  retireSignals(env, SIG_NOW - 1);
+  const feed = await call(env, '/signals/messages');
+  equal(feed.data.messages.length, 0, 'none of them is delivered any more');
+  equal(eligibleRows(env), 0, 'and none of them is eligible');
+
+  const second = await addTrack(env, { title: 'Dawn', artist: 'Nova' });
+  equal(second.status, 201, 'a closed window does not reserve a Galaxy slot');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS + 2, 'the track really was written');
+  equal(tableRows(env, 'signal_messages').length, 61, 'with exactly one new event beside the retired ones');
+  const after = await call(env, '/signals/messages');
+  equal(after.data.messages.length, 1, 'and only the new event reaches the Galaxy');
+});
+
+await test('events: a hidden announcement holds no Galaxy slot', async () => {
+  const env = createEnv();
+  await fillSignals(env, 60);
+  restateSignals(env, 'hidden');
+  equal(eligibleRows(env), 0, 'nothing is active any more, and nothing is delivered');
+  const made = await addTrack(env, { title: 'Behind The Curtain', artist: 'Nova' });
+  equal(made.status, 201, 'sixty withheld rows do not block a publication');
+  const feed = await call(env, '/signals/messages');
+  equal(feed.data.messages.length, 1, 'the Galaxy shows only the new event');
+});
+
+await test('events: a revoked announcement holds no Galaxy slot', async () => {
+  const env = createEnv();
+  await fillSignals(env, 60);
+  restateSignals(env, 'revoked');
+  const made = await addTrack(env, { title: 'After The Recall', artist: 'Nova' });
+  equal(made.status, 201, 'withdrawal is terminal, but it is not a reservation');
+  equal(tableRows(env, 'signal_messages').length, 61, 'the withdrawn rows stay behind as history');
+  const again = await addTrack(env, { title: 'And Again', artist: 'Nova' });
+  equal(again.status, 201, 'and they never come back to take capacity');
+});
+
+await test('events: genuinely eligible announcements still cap at sixty', async () => {
+  const env = createEnv();
+  const ids = await fillSignals(env, 60);
+  equal(eligibleRows(env), 60, 'every row is active inside its window');
+  const blocked = await addTrack(env, { title: 'Parked', artist: 'Nova' });
+  equal(blocked.status, 409, 'the cap still caps');
+  equal(blocked.data.error, 'active_limit_reached', 'and says which cap');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'the refused publication wrote no track');
+  equal(tableRows(env, 'signal_messages').length, 60, 'and wrote no orphan event either');
+
+  ageSignal(env, ids[0], 'expires_at', SIG_NOW - 1);
+  equal(eligibleRows(env), 59, 'closing one window frees one slot');
+  const opened = await addTrack(env, { title: 'One Slot Freed', artist: 'Nova' });
+  equal(opened.status, 201, 'and the next publication takes it');
+});
+
+await test('events: an automatic announcement releases its own slot at the end of its day', async () => {
+  const env = createEnv();
+  const first = await addTrack(env, { title: 'Nightwatch', artist: 'Nova' });
+  equal(first.status, 201, 'the publication took a slot');
+  const auto = tableRows(env, 'signal_messages').filter(r => r.created_by === 'auto:golden_folder')[0];
+  equal(auto.expires_at - auto.published_at, AUTO_TTL, 'and its window is exactly 24 hours');
+
+  await fillSignals(env, 59);
+  equal(eligibleRows(env), 60, 'the Galaxy is now exactly full');
+  const blocked = await addTrack(env, { title: 'Locked Out', artist: 'Nova' });
+  equal(blocked.status, 409, 'so a new track is refused');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS + 1, 'with nothing half-published');
+
+  // The day passing is the only thing that happens here: no operator action, no cleanup job.
+  ageSignal(env, auto.id, 'expires_at', SIG_NOW - 1);
+  equal(eligibleRows(env), 59, 'the announcement stopped holding a slot by itself');
+
+  const second = await addTrack(env, { title: 'Daylight', artist: 'Nova' });
+  equal(second.status, 201, 'and the next publication goes through');
+  equal(eligibleRows(env), 60, 'back to exactly full, with the retired row still not counted');
+  equal(tableRows(env, 'signal_messages').length, 61, 'sixty-one stored rows: nothing was deleted to free space');
+
+  const feed = await call(env, '/signals/messages');
+  equal(feed.data.messages.filter(m => m.id === auto.id).length, 0, 'the retired announcement is not delivered');
+  equal((await call(env, '/signals/messages/' + auto.id)).status, 404, 'nor fetched by id');
+  equal(tableRows(env, 'signal_messages').filter(r => r.id === auto.id)[0].status, 'active',
+    'a public read stays read-only: the closed window is not rewritten by the clock');
+  equal(eligibleRows(env), 60, 'and it holds no slot either way, before or after the reads');
+});
+
+await test('events: capacity counts the eligible subset, not the stored total', async () => {
+  const env = createEnv();
+  await fillSignals(env, 60);
+  restateSomeSignals(env, 'hidden', 20);
+  restateSomeSignals(env, 'revoked', 10);
+  retireSomeSignals(env, SIG_NOW - 1, 10);
+  equal(eligibleRows(env), 20, 'twenty of the sixty are still something a visitor could see');
+  await fillSignals(env, 40);
+  equal(tableRows(env, 'signal_messages').length, 100, 'one hundred stored rows');
+  equal(eligibleRows(env), 60, 'and exactly sixty of them eligible');
+
+  const blocked = await addTrack(env, { title: 'Squeezed Out', artist: 'Nova' });
+  equal(blocked.status, 409, 'the cap applies to the eligible sixty, not to the stored hundred');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'nothing was published');
+
+  retireSomeSignals(env, SIG_NOW - 1, 1);
+  const made = await addTrack(env, { title: 'Room At Last', artist: 'Nova' });
+  equal(made.status, 201, 'retiring one more row is enough');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS + 1, 'and the track really is there');
+});
+
+await test('events: the administrative ceiling follows the same capacity rule', async () => {
+  const env = createEnv();
+  const ids = await fillSignals(env, 60);
+  const refused = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ status: 'active', title: 'One Too Many' }));
+  equal(refused.status, 409, 'a full Galaxy refuses the manual path as it always did');
+  equal(refused.data.error, 'active_limit_reached', 'with the same answer');
+
+  ageSignal(env, ids[0], 'expires_at', SIG_NOW - 1);
+  const allowed = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ status: 'active', title: 'Borrowed Slot' }));
+  equal(allowed.status, 201, 'and it hands a slot back on the same terms the automatic path uses');
+
+  const draft = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ status: 'draft', title: 'Not Published' }));
+  equal(draft.status, 201, 'a draft never needed a slot');
+});
+
+await test('events: the publication reads nothing after the transaction and answers from what it wrote', async () => {
+  const env = createEnv();
+  const issued = [];
+  const realPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    issued.push(sql);
+    return realPrepare(sql);
+  };
+
+  const made = await addTrack(env, { title: 'No Reread', artist: 'Nova', tags: 'Ambient, Deep, ambient' });
+  equal(made.status, 201, 'the track published');
+  assert(!issued.some(s => /DELETE FROM tracks/i.test(s)), 'no compensating delete was needed at any point');
+
+  const wrote = issued.findIndex(s => /INSERT INTO tracks/i.test(s));
+  assert(wrote !== -1, 'the track INSERT ran');
+  assert(!issued.slice(wrote + 1).some(s => /^\s*SELECT\b/i.test(s)),
+    'nothing at all is read after the batch, so no post-transaction round trip can fail and make the answer ambiguous');
+
+  const stored = tableRows(env, 'tracks').filter(r => r.id === made.data.track.id)[0];
+  assert(stored, 'the row is really there');
+  equal(made.data.track.title, stored.title, 'title is what was stored');
+  equal(made.data.track.artist, stored.artist, 'artist is what was stored');
+  equal(made.data.track.audio_url, stored.audio_url, 'audio_url is what was stored');
+  equal(made.data.track.artwork_url, stored.artwork_url, 'artwork_url is what was stored');
+  equal(made.data.track.duration, Number(stored.duration), 'duration is what was stored');
+  equal(made.data.track.position, Number(stored.position), 'position is what was stored');
+  equal(made.data.track.created_at, Number(stored.created_at), 'created_at is what was stored');
+  equal(made.data.track.updated_at, Number(stored.updated_at), 'updated_at is what was stored');
+  equal(JSON.stringify(made.data.track.tags), stored.tags, 'tags are returned parsed, exactly as a read row would be');
+  assert(Array.isArray(made.data.track.tags) && made.data.track.tags.length === 2,
+    'and the duplicated tag was still normalised away by the same validator');
+});
+
+await test('events: a batch that fails answers 503 and has published nothing', async () => {
+  const env = createEnv();
+  const realBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = () => Promise.reject(new Error('injected: D1 unavailable'));
+
+  const failed = await addTrack(env, { title: 'Never Half', artist: 'Nova' });
+  equal(failed.status, 503, 'the error boundary answers a server problem, not a success');
+  equal(failed.data.error, 'unavailable', 'and names it as the general unavailability it is');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS, 'no track row was written');
+  equal(tableRows(env, 'signal_messages').length, 0, 'and no event row was written before it either');
+  const feed = await call(env, '/signals/messages');
+  equal(feed.data.messages.length, 0, 'and the Galaxy has nothing to show for the attempt');
+
+  // The same answer now always means the same thing: because both halves live in
+  // one statement pair, a 503 can never accompany a track that was published.
+  env.DB.batch = realBatch;
+  const recovered = await addTrack(env, { title: 'Retried Safely', artist: 'Nova' });
+  equal(recovered.status, 201, 'the operator can retry the same form');
+  equal(tableRows(env, 'tracks').length, SEEDED_TRACKS + 1, 'once, and the pair is complete');
+  equal(tableRows(env, 'signal_messages').length, 1, 'with exactly one announcement for it');
+});
+
+await test('events: the gate publishes a track only beside an eligible event that it owns', async () => {
+  const env = createEnv();
+  const source = 'g'.repeat(32);
+  const event = await worker.autoSignalOf(env, {
+    source: 'golden_folder', sourceId: source, category: 'music',
+    title: 'Gated', body: 'A gated publication.'
+  });
+  assert(!event.error, 'the event validates: ' + event.error);
+
+  let n = 0;
+  const statements = () => worker.autoTrackPublicationStatements(env, event, {
+    id: ('0000000000000000000000000000000' + (++n)),
+    title: 'Gated',
+    artist: 'Nova',
+    audio_url: 'https://example.com/audio/gated.mp3',
+    artwork_url: null,
+    duration: 222,
+    tags: '[]',
+    position: 99,
+    created_at: SIG_NOW,
+    updated_at: SIG_NOW
+  });
+  const trackCount = () => tableRows(env, 'tracks').length;
+  const moveTo = (status, expires) => env.__raw
+    .prepare('UPDATE signal_messages SET status = ?, expires_at = ?, created_by = ? WHERE id = ?')
+    .run(status, expires, event.actor, event.id);
+
+  const fresh = await env.DB.batch(statements());
+  equal(fresh[0].meta.changes, 1, 'the event wrote');
+  equal(fresh[1].meta.changes, 1, 'the gated track wrote beside it');
+  equal(trackCount(), SEEDED_TRACKS + 1, 'one track');
+
+  moveTo('revoked', SIG_NOW + AUTO_TTL);
+  const withdrawn = await env.DB.batch(statements());
+  equal(withdrawn[0].meta.changes, 0, 'a withdrawn event is not written twice');
+  equal(withdrawn[1].meta.changes, 0, 'and it does not license a new track');
+  equal(trackCount(), SEEDED_TRACKS + 1, 'nothing was published');
+
+  moveTo('hidden', SIG_NOW + AUTO_TTL);
+  equal((await env.DB.batch(statements()))[1].meta.changes, 0, 'a withheld event gates it too');
+
+  moveTo('active', SIG_NOW - 1);
+  equal((await env.DB.batch(statements()))[1].meta.changes, 0, 'an event whose window closed gates it');
+
+  env.__raw.prepare('UPDATE signal_messages SET expires_at = ?, created_by = ? WHERE id = ?')
+    .run(SIG_NOW + AUTO_TTL, 'admin', event.id);
+  equal((await env.DB.batch(statements()))[1].meta.changes, 0,
+    'a row some other author holds does not license this source');
+
+  env.__raw.prepare('UPDATE signal_messages SET created_by = ? WHERE id = ?').run(event.actor, event.id);
+  const replay = await env.DB.batch(statements());
+  equal(replay[0].meta.changes, 0, 'the pre-existing event collides instead of duplicating');
+  equal(replay[1].meta.changes, 1, 'but it is eligible and owned, so the track publishes beside it');
+  equal(trackCount(), SEEDED_TRACKS + 2, 'and that is the only pair the gate ever let through');
+  equal(tableRows(env, 'signal_messages').length, 1, 'still exactly one event row for one event');
+});
+
+/* ---------------- visitor identity: minting, transfer, dismissal ---------------- */
+
+/* A device in these tests is a token plus the network it comes from, which is the
+ * whole of what the Worker can see. The helper always speaks the Visitor scheme, so
+ * a call that forgets a credential proves the route refuses it rather than silently
+ * acting as somebody else. */
+function visitorCall(env, path, opts = {}) {
+  const { token, method = 'POST', body = {}, ip, headers = {} } = opts;
+  return call(env, path, {
+    method,
+    body: method === 'GET' || method === 'HEAD' ? undefined : body,
+    ip,
+    headers: Object.assign(token ? { Authorization: 'Visitor ' + token } : {}, headers)
+  });
+}
+
+async function issueVisitor(env, ip) {
+  const made = await visitorCall(env, '/signals/visitor', { ip });
+  equal(made.status, 201, 'a first call mints an identity');
+  assert(/^[0-9a-f]{64}$/.test(made.data.visitor_token), 'the credential is 64 hex characters');
+  assert(/^[0-9a-f]{32}$/.test(made.data.identity_id), 'the principal is a separate, shorter, opaque id');
+  return made.data;
+}
+
+function autoIds(env) {
+  return tableRows(env, 'signal_messages').filter(r => r.created_by === 'auto:golden_folder').map(r => r.id);
+}
+
+async function announce(env, title) {
+  const before = autoIds(env);
+  const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const made = await addTrack(env, { title: title, audio_url: 'https://example.com/audio/' + slug + '.mp3' });
+  equal(made.status, 201, 'the publication of ' + title + ' went through');
+  const fresh = autoIds(env).filter(id => before.indexOf(id) === -1);
+  equal(fresh.length, 1, 'and it announced itself exactly once');
+  return fresh[0];
+}
+
+async function deliveredIds(env, token) {
+  const feed = await visitorCall(env, '/signals/messages', { token: token, method: 'GET' });
+  equal(feed.status, 200, 'the feed answers');
+  return feed.data.messages.map(m => m.id);
+}
+
+async function dismiss(env, token, id) {
+  return visitorCall(env, '/signals/visitor/dismiss', { token: token, body: { id: id } });
+}
+
+await test('visitor: each device is minted once, and only the keyed hash of its credential is stored', async () => {
+  const env = createEnv();
+  const first = await issueVisitor(env, '198.51.100.11');
+  const second = await issueVisitor(env, '198.51.100.12');
+  assert(first.visitor_token !== second.visitor_token, 'two devices never receive the same credential');
+  assert(first.identity_id !== second.identity_id, 'and they are not the same visitor');
+  assert(first.visitor_token !== first.identity_id, 'a credential is not the principal wearing it');
+
+  const renew = await visitorCall(env, '/signals/visitor', { token: first.visitor_token, ip: '198.51.100.11' });
+  equal(renew.status, 200, 'presenting a credential that resolves renews instead of minting');
+  equal(renew.data.renewed, true, 'and the answer says so');
+  equal(renew.data.identity_id, first.identity_id, 'the same identity comes back');
+  equal(renew.data.visitor_token, undefined, 'a renew hands out no credential to match the one already held');
+  equal(tableRows(env, 'signal_visitors').length, 2, 'so a chatty client cannot grow the principal table');
+
+  const hashFirst = await worker.visitorTokenHash(first.visitor_token, TEST_SALT);
+  const hashSecond = await worker.visitorTokenHash(second.visitor_token, TEST_SALT);
+  const rows = tableRows(env, 'signal_visitor_credentials');
+  equal(rows.length, 2, 'one credential row per device, renewals included');
+  assert(rows.every(r => r.credential_hash === hashFirst || r.credential_hash === hashSecond),
+    'the stored keys are exactly the hashes of the tokens that were handed out');
+  assert(rows.every(r => r.credential_hash !== first.visitor_token && r.credential_hash !== second.visitor_token),
+    'and not one of them holds a bearer token itself');
+  assert(hashFirst !== await worker.visitorCodeHash(first.visitor_token, TEST_SALT),
+    'the visitor domain and the transfer domain are separate hash spaces');
+
+  // The requirement this exists to satisfy: identity is not a function of address.
+  const sameNetA = await issueVisitor(env, '198.51.100.99');
+  const sameNetB = await issueVisitor(env, '198.51.100.99');
+  assert(sameNetA.identity_id !== sameNetB.identity_id, 'one network is not one visitor');
+  assert(sameNetA.visitor_token !== sameNetB.visitor_token, 'and no credential is derived from the address either');
+  assert(sameNetA.visitor_token.indexOf('198.51.100.99') === -1, 'a credential contains no trace of it');
+  const stored = tableRows(env, 'signal_visitor_credentials');
+  assert(stored.every(r => r.issuer_hash === null || /^[0-9a-f]{64}$/.test(r.issuer_hash)),
+    'where an abuse bucket is recorded it is a keyed one, never an address in the clear');
+});
+
+await test('visitor: dismissing an announcement hides it for that identity and for nobody else', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const me = await issueVisitor(env, '198.51.100.21');
+  const other = await issueVisitor(env, '198.51.100.22');
+
+  assert((await deliveredIds(env, me.visitor_token)).indexOf(id) >= 0, 'it is in the sky to begin with');
+  const answer = await dismiss(env, me.visitor_token, id);
+  equal(answer.status, 202, 'the dismissal is accepted');
+  equal(answer.data.ok, true, 'and the whole answer is that');
+  equal(Object.keys(answer.data).sort().join(','), 'ok,server_time',
+    'nothing in it reports what became of the message');
+
+  equal((await deliveredIds(env, me.visitor_token)).indexOf(id), -1, 'this visitor is never shown it again');
+  assert((await deliveredIds(env, other.visitor_token)).indexOf(id) >= 0, 'the next visitor still is');
+  assert((await deliveredIds(env, null)).indexOf(id) >= 0, 'and so is a reader with no credential at all');
+
+  const kept = tableRows(env, 'signal_visitor_dismissals');
+  equal(kept.length, 1, 'one record, for the identity that asked');
+  equal(kept[0].identity_id, me.identity_id, 'and it is keyed to the principal, not to a device or an address');
+  equal(kept[0].signal_id, id, 'pointing at the announcement, not at its text');
+
+  // A reload is not a new visitor: the tab forgets, the identity does not.
+  const afterReload = await visitorCall(env, '/signals/visitor', { token: me.visitor_token, ip: '198.51.100.21' });
+  equal(afterReload.data.identity_id, me.identity_id, 'the same identity answers after a refresh');
+  equal(afterReload.data.dismissed_count, 1, 'and it remembers one dismissal');
+  equal((await deliveredIds(env, me.visitor_token)).indexOf(id), -1, 'so the reload still does not show it');
+});
+
+await test('visitor: a transferred identity carries its dismissals onto the next device', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const phone = await issueVisitor(env, '198.51.100.31');
+  equal((await dismiss(env, phone.visitor_token, id)).status, 202, 'the phone dismissed it');
+
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(exported.status, 201, 'the phone exports deliberately, on request');
+  assert(/^[0-9a-f]{32}$/.test(exported.data.transfer_code), 'the ticket is a short opaque code');
+  assert(exported.data.transfer_code !== phone.visitor_token, 'a ticket is not a credential, so a QR is safe to photograph');
+  equal(exported.data.expires_at - exported.data.server_time, 600, 'and it is minutes-lived by design');
+
+  const tablet = await issueVisitor(env, '198.51.100.32');
+  assert((await deliveredIds(env, tablet.visitor_token)).indexOf(id) >= 0, 'the tablet had never dismissed anything');
+  const imported = await visitorCall(env, '/signals/visitor/import', {
+    token: tablet.visitor_token, body: { transfer_code: exported.data.transfer_code }
+  });
+  equal(imported.status, 200, 'the tablet accepts the ticket');
+  equal(imported.data.identity_id, phone.identity_id, 'and now wears the phone identity');
+  equal(imported.data.visitor_token, null, 'a device that already held a credential is not issued a second one');
+  equal(imported.data.dismissed_count, 1, 'with the dismissal already attached');
+  equal((await deliveredIds(env, tablet.visitor_token)).indexOf(id), -1, 'so the announcement is already hidden here');
+  equal((await deliveredIds(env, phone.visitor_token)).indexOf(id), -1, 'and nothing was taken off the phone');
+
+  const outsider = await issueVisitor(env, '198.51.100.33');
+  assert((await deliveredIds(env, outsider.visitor_token)).indexOf(id) >= 0,
+    'a third visitor is untouched by what these two transferred between themselves');
+});
+
+await test('visitor: a device with nothing to present can still accept a ticket', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const phone = await issueVisitor(env, '198.51.100.41');
+  await dismiss(env, phone.visitor_token, id);
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal((await dismiss(env, phone.visitor_token, id)).status, 202, 'a second click is answered the same way');
+
+  // This is the ordinary case: a new handset with empty storage and a QR to scan.
+  const fresh = await visitorCall(env, '/signals/visitor/import', {
+    body: { transfer_code: exported.data.transfer_code }
+  });
+  equal(fresh.status, 200, 'the ticket alone authorises the import, because holding it is the proof');
+  assert(/^[0-9a-f]{64}$/.test(fresh.data.visitor_token), 'and the device is issued its own credential in the same call');
+  equal(fresh.data.identity_id, phone.identity_id, 'wearing the identity that was handed over');
+  equal(fresh.data.dismissed_count, 1, 'with exactly the dismissals that came with it');
+  equal((await deliveredIds(env, fresh.data.visitor_token)).indexOf(id), -1, 'so the sky is already as they left it');
+  const rows = tableRows(env, 'signal_visitor_dismissals');
+  equal(rows.length, 1, 'and the repeated click on the phone never became a second record');
+});
+
+await test('visitor: manual Signals sit outside the dismissal rule entirely', async () => {
+  const env = createEnv();
+  const manual = await sigAdmin(env, '/admin/signals/messages', 'POST',
+    sigMessage({ status: 'active', title: 'Housekeeping', created_by: 'Reza' }));
+  equal(manual.status, 201, 'the operator published a message themselves');
+  const auto = await announce(env, 'Nightwatch');
+  const visitor = await issueVisitor(env, '198.51.100.51');
+
+  const answer = await dismiss(env, visitor.visitor_token, manual.data.message.id);
+  equal(answer.status, 202, 'the click is answered exactly as though it had worked');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'but nothing was recorded against it');
+  assert((await deliveredIds(env, visitor.visitor_token)).indexOf(manual.data.message.id) >= 0,
+    'and the operator message keeps being delivered to this visitor forever');
+
+  equal((await dismiss(env, visitor.visitor_token, auto)).status, 202, 'an automatic one is accepted identically');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 1, 'and that is the only row there is');
+});
+
+await test('visitor: an announcement that has ended its own lifecycle never accumulates a dismissal', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const visitor = await issueVisitor(env, '198.51.100.52');
+  const unknown = '0123456789abcdef0123456789abcdef';
+
+  for (const [state, label] of [['revoked', 'withdrawn'], ['hidden', 'withheld'], ['expired', 'retired'],
+    ['draft', 'unpublished'], ['scheduled', 'not yet published']]) {
+    env.__raw.prepare('UPDATE signal_messages SET status = ? WHERE id = ?').run(state, id);
+    if (state === 'scheduled') {
+      env.__raw.prepare('UPDATE signal_messages SET scheduled_at = ? WHERE id = ?').run(SIG_NOW + 3600, id);
+    }
+    equal((await dismiss(env, visitor.visitor_token, id)).status, 202, label + ' answers the same way');
+    equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'and ' + label + ' records nothing');
+  }
+  equal((await dismiss(env, visitor.visitor_token, unknown)).status, 202, 'so does an id that was never a message');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'which records nothing either');
+  equal((await visitorCall(env, '/signals/visitor/dismiss', {
+    token: visitor.visitor_token, body: { id: unknown, extra: 'ignored' }
+  })).status, 202, 'and unknown fields change nothing about that');
+  env.__raw.prepare("UPDATE signal_messages SET status = 'active', scheduled_at = NULL WHERE id = ?").run(id);
+  equal((await dismiss(env, visitor.visitor_token, id)).status, 202, 'the same id is dismissable once it is live again');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 1, 'and now the record exists');
+  let refused = false;
+  try {
+    env.__raw.prepare('INSERT INTO signal_visitor_dismissals (identity_id, signal_id, dismissed_at) VALUES (?,?,?)')
+      .run(visitor.identity_id, unknown, SIG_NOW);
+  } catch (e) { refused = true; }
+  assert(refused, 'the storage itself refuses a dismissal pointing at nothing, so the uniform answer is not a way to fill the table');
+});
+
+await test('visitor: a dismissal moves nothing in the shared catalogue', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  await fillSignals(env, 59);
+  equal(eligibleRows(env), 60, 'the Galaxy is exactly full');
+  const before = await call(env, '/signals/version');
+  const row = tableRows(env, 'signal_messages').find(r => r.id === id);
+  const snapshot = JSON.stringify(row);
+  const visitor = await issueVisitor(env, '198.51.100.61');
+
+  equal((await dismiss(env, visitor.visitor_token, id)).status, 202, 'one visitor hides one announcement');
+
+  equal(JSON.stringify(tableRows(env, 'signal_messages').find(r => r.id === id)), snapshot,
+    'not one column of the message moved');
+  const after = await call(env, '/signals/version');
+  equal(Number(after.data.version), Number(before.data.version),
+    'and the global change counter did not move, so nobody else refetches because of this click');
+  equal(eligibleRows(env), 60, 'the hidden row still occupies its slot: one visitor hiding a message frees nothing');
+  const refused = await addTrack(env, { title: 'Locked Out', audio_url: 'https://example.com/audio/locked-out.mp3' });
+  equal(refused.status, 409, 'so the sixty-slot ceiling still refuses a new publication for everybody');
+  const list = await sigAdmin(env, '/admin/signals/messages');
+  equal(list.status, 200, 'the operator can still read the catalogue');
+  assert(JSON.stringify(list.data).toLowerCase().indexOf('dismiss') === -1,
+    'and it carries no trace of any visitor action anywhere in the payload');
+});
+
+await test('visitor: a second device learns of a dismissal that the global counter cannot report', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const phone = await issueVisitor(env, '198.51.100.71');
+  const before = await visitorCall(env, '/signals/version', { token: phone.visitor_token, method: 'GET' });
+  equal(before.data.visitor.dismissed_count, 0, 'a polling device starts from nothing dismissed');
+  equal(before.data.visitor.dismissal_version, 0, 'with a zero marker');
+  const catalogue = Number(before.data.version);
+
+  equal((await dismiss(env, phone.visitor_token, id)).status, 202, 'the phone dismisses');
+  const after = await visitorCall(env, '/signals/version', { token: phone.visitor_token, method: 'GET' });
+  equal(Number(after.data.version), catalogue, 'the catalogue counter is unchanged');
+  equal(after.data.visitor.dismissed_count, 1, 'but the per-identity tuple moved, which is what a poll compares');
+  assert(after.data.visitor.dismissal_version > 0, 'and its marker is a real timestamp');
+
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  const tablet = await visitorCall(env, '/signals/visitor/import', {
+    body: { transfer_code: exported.data.transfer_code }
+  });
+  assert(/^[0-9a-f]{64}$/.test(tablet.data.visitor_token), 'a second device joins with its own credential');
+  const theirs = await visitorCall(env, '/signals/version', { token: tablet.data.visitor_token, method: 'GET' });
+  equal(theirs.data.visitor.dismissed_count, 1, 'and it is told the same number on its very first poll');
+  const anon = await visitorCall(env, '/signals/version', { method: 'GET' });
+  equal(anon.data.visitor, undefined, 'a caller without a credential sees none of this, exactly as before');
+  assert((await deliveredIds(env, tablet.data.visitor_token)).indexOf(id) === -1,
+    'which is not merely metadata: the second device stops being served the row it never saw');
+});
+
+await test('visitor: a transfer ticket works once and cannot be guessed, reused or tampered with', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const phone = await issueVisitor(env, '198.51.100.81');
+  await dismiss(env, phone.visitor_token, id);
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  const code = exported.data.transfer_code;
+
+  for (const bad of [undefined, null, '', '   ', 123, {}, [], true, 'zz'.repeat(16), 'a'.repeat(31),
+    'a'.repeat(33), 'a'.repeat(32) + 'a']) {
+    const refused = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: bad } });
+    equal(refused.status, 400, 'a malformed ticket is refused');
+    equal(refused.data.error, 'invalid_transfer', 'with the same answer an invented one gets');
+  }
+  const invented = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: 'f'.repeat(32) } });
+  equal(invented.status, 400, 'a well-formed ticket that was never issued is refused');
+  equal(invented.data.error, 'invalid_transfer', 'and it is indistinguishable from a malformed one');
+
+  const spent = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: code } });
+  equal(spent.status, 200, 'the real ticket works once');
+  const bound = tableRows(env, 'signal_visitor_credentials').filter(r => r.identity_id === spent.data.identity_id).length;
+  equal(bound, 2, 'the phone and the device that just claimed the ticket carry that identity, and only those two');
+  const replay = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: code } });
+  equal(replay.status, 400, 'and never twice');
+  equal(replay.data.error, invented.data.error, 'a spent ticket answers exactly like an invented one');
+  equal(tableRows(env, 'signal_visitors').length, 1, 'a replay minted no identity: the visitor table still holds only the phone');
+  equal(tableRows(env, 'signal_visitor_credentials').filter(r => r.identity_id === spent.data.identity_id).length, bound,
+    'a replay bound no device either, which is the whole reason the spend decides the request before anything is written');
+
+  const second = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  env.__raw.prepare('UPDATE signal_visitor_transfers SET expires_at = ? WHERE code_hash = ?')
+    .run(SIG_NOW - 1, await worker.visitorCodeHash(second.data.transfer_code, TEST_SALT));
+  const stale = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: second.data.transfer_code } });
+  equal(stale.status, 400, 'a ticket that has aged out is refused');
+  equal(stale.data.error, 'invalid_transfer', 'again with no clue about which of the three it was');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 2,
+    'and none of these attempts bound a single extra device');
+});
+
+await test('visitor: the identity row owns the capability, and losing it loses everything that pointed at it', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const phone = await issueVisitor(env, '198.51.100.191');
+  await dismiss(env, phone.visitor_token, id);
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(exported.status, 201, 'this visitor holds a credential, a dismissal and a live ticket');
+  equal(tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at).length, 1, 'and the ticket is unspent');
+
+  // The one foreign key the feature has, proved rather than assumed: a credential may
+  // not name an identity that is not in signal_visitors, which is why import writes the
+  // identity before it writes the credential.
+  let stranded = false;
+  try {
+    env.__raw.prepare('INSERT INTO signal_visitor_credentials (credential_hash, identity_id, created_at, last_seen_at) ' +
+      'VALUES (?, ?, ?, ?)').run('c'.repeat(64), 'e'.repeat(32), SIG_NOW, SIG_NOW);
+  } catch (e) { stranded = /FOREIGN KEY/i.test(String(e && e.message)); }
+  assert(stranded, 'sqlite refuses a credential that points at an identity which does not exist');
+
+  // Retiring the principal therefore takes its capability and its history with it: an
+  // identity cannot be deleted and leave a QR code behind that still opens a door.
+  env.__raw.prepare('DELETE FROM signal_visitors WHERE identity_id = ?').run(phone.identity_id);
+  equal(tableRows(env, 'signal_visitor_credentials').length, 0, 'the device lost its credential');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'the dismissal record went with it');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 0, 'and so did the ticket that was still live');
+
+  const after = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: exported.data.transfer_code } });
+  equal(after.status, 400, 'a retired identity cannot be rejoined with the code issued for it');
+  equal(after.data.error, 'invalid_transfer', 'answered exactly like every other unusable ticket');
+  const doc = await visitorCall(env, '/signals/visitor', { token: phone.visitor_token, method: 'GET' });
+  equal(doc.status, 401, 'and the old credential resolves to nothing at all');
+  equal((await deliveredIds(env, phone.visitor_token)).indexOf(id) >= 0, true,
+    'the announcement is visible again to that device, because the visitor it belonged to is gone; this is a new anonymous visitor, not a forgotten one');
+});
+
+await test('visitor: export is capped per identity, and spending a ticket makes room', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.91');
+  let open = [];
+
+  async function exportTicket(expect, label) {
+    const made = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+    equal(made.status, expect, label);
+    if (made.status === 201) open.push(made.data.transfer_code);
+    return made;
+  }
+  async function spendAll() {
+    for (const code of open) {
+      const spent = await visitorCall(env, '/signals/visitor/import', {
+        token: phone.visitor_token, body: { transfer_code: code }
+      });
+      equal(spent.status, 200, 'an identity may spend its own ticket');
+      equal(spent.data.identity_id, phone.identity_id, 'and remains the same visitor afterwards');
+    }
+    open = [];
+  }
+
+  await exportTicket(201, 'the first ticket opens');
+  await exportTicket(201, 'the second opens');
+  await exportTicket(201, 'the third opens');
+  const fourth = await exportTicket(429, 'a fourth open ticket is refused');
+  equal(fourth.data.error, 'transfer_limit', 'naming the budget rather than a mystery');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 3, 'with nothing half-created behind it');
+
+  await spendAll();
+  await exportTicket(201, 'so spending makes room again: the open count paces, it does not block');
+
+  // Four created so far and the window budget is six, counted whether a ticket is
+  // open, spent or retired — which is what stops one identity churning an unlimited
+  // series of ten-minute codes at the sky.
+  for (let i = 0; i < 2; i += 1) {
+    await spendAll();
+    await exportTicket(201, 'ticket ' + (4 + i) + ' still opens inside the hour');
+  }
+  await spendAll();
+  const seventh = await exportTicket(429, 'and the seventh in the hour does not');
+  equal(seventh.data.error, 'transfer_limit', 'refusing on the same named budget');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 6, 'six rows exist, every one of them spent');
+  equal(tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at).length, 0,
+    'and none of them is still dangling as a live capability');
+});
+
+await test('visitor: one network cannot mint identities without limit', async () => {
+  const env = createEnv();
+  const ip = '198.51.100.120';
+  let last = null;
+  for (let i = 0; i < 20; i += 1) {
+    last = await visitorCall(env, '/signals/visitor', { ip: ip });
+    equal(last.status, 201, 'minted ' + (i + 1) + ' from this network');
+  }
+  const blocked = await visitorCall(env, '/signals/visitor', { ip: ip });
+  equal(blocked.status, 429, 'the twenty-first is refused');
+  equal(blocked.data.error, 'too_many_identities', 'naming the budget');
+  equal(Number(blocked.data.retry_after), 3600, 'and saying roughly when to come back');
+  equal(tableRows(env, 'signal_visitors').length, 20, 'nothing was minted past the cap');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 20, 'and no orphan row was left either');
+  const elsewhere = await visitorCall(env, '/signals/visitor', { ip: '198.51.100.121' });
+  equal(elsewhere.status, 201, 'a different network pays for none of this');
+  const renew = await visitorCall(env, '/signals/visitor', { token: last.data.visitor_token, ip: ip });
+  equal(renew.status, 200, 'a device minted before the cap still renews, so the budget is about new identities');
+  equal(renew.data.identity_id, last.data.identity_id, 'and it keeps its own history');
+});
+
+await test('visitor: the identity document is the record, and a dismissed message is not fetchable by id', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const me = await issueVisitor(env, '198.51.100.131');
+  const other = await issueVisitor(env, '198.51.100.132');
+  await dismiss(env, me.visitor_token, id);
+
+  const doc = await visitorCall(env, '/signals/visitor', { token: me.visitor_token, method: 'GET' });
+  equal(doc.status, 200, 'a visitor can read its own state');
+  equal(doc.data.identity_id, me.identity_id, 'the document names the principal');
+  assert(doc.data.dismissed_signal_ids.indexOf(id) >= 0, 'and lists what it has dismissed, which is how a fresh tab restores the dimming');
+  equal(doc.data.dismissed_count, 1, 'with the same counters the poll returns');
+  assert(JSON.stringify(doc.data).indexOf(me.visitor_token) === -1, 'the credential is not repeated to its own holder');
+
+  const anonymous = await visitorCall(env, '/signals/visitor', { method: 'GET' });
+  equal(anonymous.status, 401, 'and the document needs a credential');
+  equal(anonymous.data.error, 'visitor_required', 'which it says plainly');
+
+  const byId = await visitorCall(env, '/signals/messages/' + id, { token: me.visitor_token, method: 'GET' });
+  equal(byId.status, 404, 'for this visitor the message is simply not there');
+  equal(byId.data.error, 'message_not_available', 'the same answer every other kind of invisible message gives');
+  const forOther = await visitorCall(env, '/signals/messages/' + id, { token: other.visitor_token, method: 'GET' });
+  equal(forOther.status, 200, 'which is not how it looks to anybody else');
+  const plain = await visitorCall(env, '/signals/messages/' + id, { method: 'GET' });
+  equal(plain.status, 200, 'nor to a reader without a credential');
+
+  const state = await visitorCall(env, '/signals/state', { token: me.visitor_token, method: 'GET' });
+  equal(state.status, 200, 'the combined read still answers');
+  equal(state.data.messages.filter(m => m.id === id).length, 0, 'through the same lens');
+  assert(state.data.visitor.dismissed_count === 1, 'and it reports the per-identity counters too');
+  const profiled = await visitorCall(env, '/signals/profile', { token: me.visitor_token, method: 'GET' });
+  equal(profiled.status, 200, 'even the presentation read carries them, so one poll can gate everything');
+});
+
+await test('visitor: the two credential schemes never stand in for each other', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const me = await issueVisitor(env, '198.51.100.141');
+
+  const asAdmin = await call(env, '/admin/signals/messages', {
+    headers: { Authorization: 'Visitor ' + me.visitor_token }
+  });
+  equal(asAdmin.status, 401, 'a visitor credential opens no management route');
+  const asVisitor = await dismiss(env, TEST_ADMIN_SECRET, id);
+  equal(asVisitor.status, 401, 'and the admin secret is not a device token');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'neither attempt recorded anything');
+
+  for (const header of ['visitor ' + 'a'.repeat(64), 'Visitor  ' + 'a'.repeat(64) + '  ',
+    'Visitor ' + 'a'.repeat(63), 'Visitor ' + 'g'.repeat(64), 'Bearer ' + me.visitor_token,
+    'Visitor', 'Visitor ,']) {
+    const read = await call(env, '/signals/messages', { headers: { Authorization: header } });
+    equal(read.status, 200, 'an unparsable credential still reads publicly: ' + header);
+    equal(read.data.visitor, undefined, 'and is treated as no credential at all');
+  }
+  const written = await dismiss(env, 'a'.repeat(63), id);
+  equal(written.status, 401, 'the same leniency is not a way to write: a malformed credential is refused');
+  const unknown = await dismiss(env, 'a'.repeat(64), id);
+  equal(unknown.status, 401, 'and so is a well-formed one that was never issued');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'nothing accumulated from the probing');
+
+  const forged = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: 'a'.repeat(32) } });
+  equal(forged.status, 400, 'a guessed ticket is refused without ever having been issued');
+  equal(tableRows(env, 'signal_visitors').length, 1, 'and no identity appeared out of the attempts');
+});
+
+await test('visitor: the credential is issued once and never appears in a response again', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const mint = await visitorCall(env, '/signals/visitor', { ip: '198.51.100.151' });
+  const token = mint.data.visitor_token;
+  assert(JSON.stringify(mint.data).indexOf(token) >= 0, 'the minting response carries it, once, to the device that asked');
+
+  await dismiss(env, token, id);
+  const surfaces = [
+    ['renew', await visitorCall(env, '/signals/visitor', { token: token })],
+    ['document', await visitorCall(env, '/signals/visitor', { token: token, method: 'GET' })],
+    ['feed', await visitorCall(env, '/signals/messages', { token: token, method: 'GET' })],
+    ['version', await visitorCall(env, '/signals/version', { token: token, method: 'GET' })],
+    ['state', await visitorCall(env, '/signals/state', { token: token, method: 'GET' })],
+    ['profile', await visitorCall(env, '/signals/profile', { token: token, method: 'GET' })],
+    ['export', await visitorCall(env, '/signals/visitor/export', { token: token })],
+    ['dismiss', await dismiss(env, token, id)],
+    ['admin list', await sigAdmin(env, '/admin/signals/messages')],
+    ['admin detail', await sigAdmin(env, '/admin/signals/messages/' + id)]
+  ];
+  for (const [label, response] of surfaces) {
+    assert(JSON.stringify(response.data).indexOf(token) === -1, 'the credential leaks into no ' + label + ' response');
+  }
+  const dumped = JSON.stringify(tableRows(env, 'signal_visitor_credentials')) +
+    JSON.stringify(tableRows(env, 'signal_visitor_dismissals')) +
+    JSON.stringify(tableRows(env, 'signal_visitor_transfers')) +
+    JSON.stringify(tableRows(env, 'signal_visitors'));
+  assert(dumped.indexOf(token) === -1, 'nor is it stored anywhere in the database');
+  equal(mint.headers.get('Cache-Control'), 'no-store', 'and the one response that does carry it is not cacheable');
+});
+
+await test('visitor: malformed and anonymous writes are refused before they reach storage', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const me = await issueVisitor(env, '198.51.100.161');
+
+  const anonDismiss = await visitorCall(env, '/signals/visitor/dismiss', { body: { id: id } });
+  equal(anonDismiss.status, 401, 'there is no unauthenticated dismissal write');
+  equal(anonDismiss.data.error, 'visitor_required', 'and it says which capability is missing');
+  const anonExport = await visitorCall(env, '/signals/visitor/export', {});
+  equal(anonExport.status, 401, 'nor is there an unauthenticated export: only a visitor can hand over an identity');
+  const anonImport = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: 'a'.repeat(32) } });
+  equal(anonImport.status, 400, 'a new device may import with nothing but the ticket, which is the whole proof');
+  equal(anonImport.data.error, 'invalid_transfer', 'and an invented ticket is answered like every other unusable one');
+
+  for (const body of [{}, { id: '' }, { id: 'nope' }, { id: 42 }, { id: null }, []]) {
+    const refused = await visitorCall(env, '/signals/visitor/dismiss', { token: me.visitor_token, body: body });
+    equal(refused.status, 400, 'a malformed dismissal body is refused: ' + JSON.stringify(body));
+    equal(refused.data.error, 'invalid_id', 'and names the field, never the message');
+  }
+  for (const body of ['not json', '{', '']) {
+    const refused = await visitorCall(env, '/signals/visitor/dismiss', { token: me.visitor_token, body: body });
+    equal(refused.status, 400, 'body that is not JSON at all is refused too: ' + body);
+    equal(refused.data.error, 'invalid_json', 'with the same answer the rest of the Worker gives');
+  }
+  for (const body of [{}, { transfer_code: 'zz' }, []]) {
+    const refused = await visitorCall(env, '/signals/visitor/import', { body: body });
+    equal(refused.status, 400, 'a malformed import body is refused: ' + JSON.stringify(body));
+    equal(refused.data.error, 'invalid_transfer', 'which never mentions whether some real ticket exists');
+  }
+  for (const body of ['not json', '{', '']) {
+    const refused = await visitorCall(env, '/signals/visitor/import', { body: body });
+    equal(refused.status, 400, 'a body that is not JSON at all is refused here too: ' + body);
+    equal(refused.data.error, 'invalid_json', 'with the same answer the rest of the Worker gives');
+  }
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'none of it touched storage');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 0, 'and none of it created a ticket');
+
+  const oversized = await visitorCall(env, '/signals/visitor/dismiss', {
+    token: me.visitor_token, body: JSON.stringify({ id: id, padding: 'x'.repeat(5000) })
+  });
+  equal(oversized.status, 413, 'the ordinary body ceiling applies here too');
+  equal(oversized.data.error, 'payload_too_large', 'with the same answer the rest of the Worker gives');
+});
+
+await test('visitor: storage is bounded, and the sweep cannot resurrect an announcement', async () => {
+  const env = createEnv();
+  const kept = await announce(env, 'Nightwatch');
+  const gone = await announce(env, 'Daylight');
+  const phone = await issueVisitor(env, '198.51.100.171');
+  const spare = await issueVisitor(env, '198.51.100.172');
+  equal((await dismiss(env, phone.visitor_token, kept)).status, 202, 'the phone dismisses one');
+  equal((await dismiss(env, spare.visitor_token, gone)).status, 202, 'the spare dismisses the other');
+  const spareTicket = (await visitorCall(env, '/signals/visitor/export', { token: spare.visitor_token })).data.transfer_code;
+  equal(!!spareTicket, true, 'and opens a ticket that is never spent');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 2, 'two records for two identities');
+
+  // Nine months of a calendar, done in one statement: the dismissal ages past its own
+  // retention, and so does the announcement it referred to.
+  env.__raw.prepare('UPDATE signal_visitor_dismissals SET dismissed_at = ?').run(SIG_NOW - 91 * DAY_SEC);
+  ageSignal(env, kept, 'expires_at', SIG_NOW - 1);
+  ageSignal(env, gone, 'expires_at', SIG_NOW - 1);
+  env.__raw.prepare('UPDATE signal_visitor_credentials SET last_seen_at = ?, created_at = ? WHERE identity_id = ?')
+    .run(SIG_NOW - 181 * DAY_SEC, SIG_NOW - 181 * DAY_SEC, spare.identity_id);
+  env.__raw.prepare('UPDATE signal_visitors SET created_at = ? WHERE identity_id = ?')
+    .run(SIG_NOW - 181 * DAY_SEC, spare.identity_id);
+  const exportedAgo = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  env.__raw.prepare('UPDATE signal_visitor_transfers SET created_at = ?, expires_at = ? WHERE code_hash = ?')
+    .run(SIG_NOW - 3 * DAY_SEC, SIG_NOW - 2 * DAY_SEC,
+      await worker.visitorCodeHash(exportedAgo.data.transfer_code, TEST_SALT));
+
+  const renew = await visitorCall(env, '/signals/visitor', { token: phone.visitor_token, ip: '198.51.100.171' });
+  equal(renew.status, 200, 'an ordinary action by a live device runs the sweep');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 0, 'and every stale record is gone');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 1, 'the idle device lost its credential');
+  equal(tableRows(env, 'signal_visitors').length, 2,
+    'but the identity itself stays while a scannable ticket still names it: deleting the row would cascade the ticket away and destroy a capability somebody is holding');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 1,
+    'of the two tickets only the aged one is gone: a live unspent ticket is retired by its own clock, not by this sweep');
+  equal(renew.data.dismissed_count, 0, 'the phone now reports no history, because there genuinely is none');
+  equal((await deliveredIds(env, phone.visitor_token)).indexOf(kept), -1,
+    'yet neither announcement came back: they are absent because their own day ended, not because a record survived');
+
+  // The ticket outliving its identity is the whole point: this is how somebody who
+  // left a phone in a drawer for half a year gets their own visitor back instead of a
+  // stranger. What they cannot get back is the dismissal history, which aged out with
+  // the rest of it, so the recovery is honest about starting fresh.
+  const revived = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: spareTicket } });
+  equal(revived.status, 200, 'the unspent ticket still works after the sweep took everything else');
+  equal(revived.data.identity_id, spare.identity_id, 'and names the same visitor it always did');
+  equal(revived.data.dismissed_count, 0, 'carrying no history, because none survived');
+  assert(/^[0-9a-f]{64}$/.test(revived.data.visitor_token), 'the scanning device is issued its own credential');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 2, 'the revived device and the phone');
+  equal(tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at).length, 0,
+    'and the ticket has spent itself doing it: one capability, used exactly once');
+
+  const orphan = await visitorCall(env, '/signals/visitor', { token: 'b'.repeat(64), ip: '198.51.100.173' });
+  equal(orphan.status, 201, 'a device whose credential was swept is issued a fresh identity rather than an error');
+  assert(orphan.data.renewed !== true, 'and it really is a new mint');
+  assert(orphan.data.identity_id !== spare.identity_id, 'the abandoned identity was not quietly resurrected');
+});
+
+await test('visitor: a database without the identity tables degrades instead of failing', async () => {
+  const env = createEnv();
+  const id = await announce(env, 'Nightwatch');
+  const me = await issueVisitor(env, '198.51.100.181');
+  equal((await dismiss(env, me.visitor_token, id)).status, 202, 'the feature works before the tables go');
+  for (const table of ['signal_visitor_transfers', 'signal_visitor_dismissals',
+    'signal_visitor_credentials', 'signal_visitors']) {
+    env.__raw.exec('DROP TABLE ' + table);
+  }
+
+  assert((await deliveredIds(env, null)).indexOf(id) >= 0, 'the public feed still answers');
+  const stale = await visitorCall(env, '/signals/messages', { token: me.visitor_token, method: 'GET' });
+  equal(stale.status, 200, 'and a credential that can no longer be resolved reads as anonymous');
+  equal(stale.data.visitor, undefined, 'with no trace of the feature in the body');
+  assert(stale.data.messages.filter(m => m.id === id).length === 1,
+    'which means the announcement is visible again rather than silently lost');
+
+  const mint = await visitorCall(env, '/signals/visitor', {});
+  equal(mint.status, 503, 'minting says plainly that it cannot');
+  equal(mint.data.error, 'signals_unavailable', 'and names the outage, not a caller error');
+  const doc = await visitorCall(env, '/signals/visitor', { token: me.visitor_token, method: 'GET' });
+  equal(doc.status, 401, 'a read of identity state asks for a credential it has no way to check');
+  const exported = await visitorCall(env, '/signals/visitor/export', { token: me.visitor_token });
+  equal(exported.status, 401, 'and so does an export, because nobody is recognised');
+  const dismissed = await dismiss(env, me.visitor_token, id);
+  equal(dismissed.status, 401, 'and a dismissal is refused rather than half-applied');
+  equal(tableRows(env, 'signal_messages').length, 1, 'and nothing about the catalogue changed during the outage');
+});
+
+await test('visitor: without a salt no identity is minted and the feed stays plain', async () => {
+  const env = createEnv({ LETTER_SALT: null, ENVIRONMENT: 'production' });
+  const mint = await visitorCall(env, '/signals/visitor', { ip: '198.51.100.191' });
+  equal(mint.status, 503, 'minting refuses rather than keying nothing');
+  equal(mint.data.error, 'identity_unavailable', 'and says the feature is unavailable');
+  equal((await visitorCall(env, '/signals/visitor/export', { token: 'a'.repeat(64) })).status, 503, 'so does an export');
+  equal((await dismiss(env, 'a'.repeat(64), '0'.repeat(32))).status, 503, 'and a dismissal');
+  equal(tableRows(env, 'signal_visitors').length, 0, 'no half-keyed identity was written');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 0, 'and no credential row points at nothing');
+  const plain = await call(env, '/signals/messages');
+  equal(plain.status, 200, 'the plain public feed is untouched');
+  equal(plain.data.visitor, undefined, 'and describes no identity it cannot resolve');
+  const withToken = await visitorCall(env, '/signals/messages', { token: 'a'.repeat(64), method: 'GET' });
+  equal(withToken.status, 200, 'a caller that arrives with a credential is still served, anonymously');
+});
+
+await test('visitor: dismissal is capped per identity, and the cap cannot be filled by probing', async () => {
+  const env = createEnv();
+  const visitor = await issueVisitor(env, '198.51.100.201');
+  // Two hundred and one live announcements, written straight to the catalogue: the
+  // ceiling is about storage, and reaching it through the admin route would take two
+  // hundred transactions to prove one number. lower(hex(i)) keeps the ids inside the
+  // 32-hex shape every Signal id has, so nothing here is a special case.
+  env.__raw.prepare(
+    'INSERT INTO signal_messages (id, title, body, category, importance, status, state_version, ' +
+    'created_at, updated_at, published_at, expires_at, created_by, metadata) ' +
+    'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 201) ' +
+    "SELECT substr('00000000' || lower(hex(i)), -8) || substr('00000000' || lower(hex(i)), -8) || " +
+    "substr('00000000' || lower(hex(i)), -8) || substr('00000000' || lower(hex(i)), -8), " +
+    "'Bulk ' || i, 'Announcement number ' || i, 'ambient', 'normal', 'active', 1, ?, ?, ?, ?, 'auto:golden_folder', '{}' FROM n"
+  ).run(SIG_NOW, SIG_NOW, SIG_NOW, SIG_NOW + 3600);
+  equal(tableRows(env, 'signal_messages').length, 201, 'the catalogue holds two hundred and one announcements');
+  env.__raw.prepare(
+    'INSERT INTO signal_visitor_dismissals (identity_id, signal_id, dismissed_at) SELECT ?, id, ? FROM signal_messages LIMIT 200'
+  ).run(visitor.identity_id, SIG_NOW);
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 200, 'this identity has dismissed two hundred of them');
+
+  const kept = new Set(tableRows(env, 'signal_visitor_dismissals').map(r => r.signal_id));
+  const remaining = tableRows(env, 'signal_messages').filter(m => !kept.has(m.id));
+  equal(remaining.length, 1, 'exactly one announcement is still undismissed');
+  equal(remaining[0].created_by, 'auto:golden_folder', 'and it is automatic, so the author rule is not what stops it');
+
+  const overflow = await dismiss(env, visitor.visitor_token, remaining[0].id);
+  equal(overflow.status, 202, 'the next click is answered as though it had worked');
+  equal(tableRows(env, 'signal_visitor_dismissals').length, 200, 'but the budget is the budget, and it is one number');
+  const doc = await visitorCall(env, '/signals/visitor', { token: visitor.visitor_token, method: 'GET' });
+  equal(doc.data.dismissed_count, 200, 'the identity document reports the same bound the storage holds');
+  equal(doc.data.dismissed_signal_ids.length, 200, 'and its page is the whole record, not a window over it');
+  const feed = await deliveredIds(env, visitor.visitor_token);
+  assert(feed.every(m => String(m).length === 32), 'what is left of the feed is still addressed by id');
+  equal(kept.has(remaining[0].id), false, 'and the one message the cap refused stays exactly where it was');
 });
 
 const failed = results.filter(r => !r.ok);

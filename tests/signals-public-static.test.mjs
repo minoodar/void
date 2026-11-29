@@ -121,6 +121,7 @@ function makeDom() {
       documentElement: node('html'),
       activeElement: null,
       createElement: (t) => node(t),
+      createElementNS: (ns, t) => node(t),
       createTextNode: (v) => ({ nodeType: 3, textContent: String(v) }),
       getElementById: () => null,
       querySelector: () => null,
@@ -135,15 +136,23 @@ function makeDom() {
 function loadPublic(over) {
   const dom = makeDom();
   const session = new Map();
+  const local = new Map();
+  const history = [];
   const env = {
     console,
     setTimeout, clearTimeout, setInterval, clearInterval, URL, TextEncoder,
     fetch: () => Promise.resolve({ status: 200, text: async () => '{"ok":true}' }),
     location: { search: '', href: 'https://minoodar.github.io/void/' },
+    history: { replaceState: (s, t, url) => history.push(String(url)) },
     sessionStorage: {
       getItem: (k) => (session.has(k) ? session.get(k) : null),
       setItem: (k, v) => session.set(k, String(v)),
       removeItem: (k) => session.delete(k)
+    },
+    localStorage: {
+      getItem: (k) => (local.has(k) ? local.get(k) : null),
+      setItem: (k, v) => local.set(k, String(v)),
+      removeItem: (k) => local.delete(k)
     },
     document: dom.document,
     innerWidth: 1280,
@@ -155,7 +164,7 @@ function loadPublic(over) {
   env.globalThis = env;
   vm.createContext(env);
   vm.runInContext(publicSource, env);
-  return { env, dom, session, P: env.VoidSignalsPublic };
+  return { env, dom, session, local, history, P: env.VoidSignalsPublic };
 }
 
 function loadApi(base) {
@@ -204,9 +213,11 @@ await test('Pages never asks github.io for /signals', async () => {
   equal(calls[0].url, WORKER + '/signals/state?limit=40');
 });
 
-await test('the visitor client never carries a credential', async () => {
+const GOOD_TOKEN = 'bc30d9f543481df3cdde28de6a00b846'.repeat(2);
+
+await test('the visitor client carries only its own anonymous credential', async () => {
   const { api, calls } = loadApi('');
-  const c = api.forPage();
+  const c = api.forPage(() => GOOD_TOKEN);
   await c.health();
   await c.feed(10);
   await c.message('x');
@@ -215,11 +226,64 @@ await test('the visitor client never carries a credential', async () => {
   equal(calls.length, 5);
   for (const call of calls) {
     assert(call.url.indexOf('/admin/') < 0, 'admin path reached from forPage(): ' + call.url);
-    assert(!call.init.headers.Authorization, 'Authorization header sent');
+    equal(call.init.headers.Authorization, 'Visitor ' + GOOD_TOKEN, 'credential scheme on ' + call.url);
     assert(!call.init.headers['X-Admin-Token'], 'admin token header sent');
+    assert(!/^Bearer/i.test(String(call.init.headers.Authorization)), 'bearer credential from the page client');
     equal(call.init.credentials, 'omit', call.url);
     equal(call.init.method, 'GET', call.url);
   }
+});
+
+await test('a value that is not a token never becomes a header', async () => {
+  const { api, calls } = loadApi('');
+  for (const bad of ['', 'nope', GOOD_TOKEN.toUpperCase(), GOOD_TOKEN.slice(0, 63), GOOD_TOKEN + '0',
+    'Bearer hunter2', 'https://example.invalid/?t=' + GOOD_TOKEN]) {
+    const c = api.forPage(() => bad);
+    await c.feed(10);
+    const call = calls[calls.length - 1];
+    assert(!call.init.headers.Authorization, 'header sent for value: ' + JSON.stringify(bad));
+    const needle = encodeURIComponent(String(bad));
+    assert(!needle || call.url.indexOf(needle) < 0, 'the stray value leaked into the URL: ' + call.url);
+  }
+  equal(calls.length, 7);
+});
+
+await test('a client with no token supplier stays exactly as anonymous as before', async () => {
+  const { api, calls } = loadApi('');
+  const c = api.forPage();
+  await c.feed(10);
+  await c.state(10);
+  equal(calls.length, 2);
+  for (const call of calls) {
+    assert(!call.init.headers.Authorization, 'unpaid credential sent: ' + call.url);
+  }
+});
+
+await test('the visitor write surface is four POSTs and one GET, all under /signals', async () => {
+  const { api, calls } = loadApi('');
+  const v = api.forPage(() => GOOD_TOKEN).visitor;
+  await v.doc();
+  await v.issue();
+  await v.export();
+  await v.import('bc30d9f543481df3cdde28de6a00b846');
+  await v.dismiss('7295d5b6b259591901a8ae9201cc6c6b');
+  equal(calls.map((call) => call.init.method + ' ' + call.url.replace('https://void-galaxy-letters.minoodar.workers.dev', '')).join('\n'), [
+    'GET /signals/visitor',
+    'POST /signals/visitor',
+    'POST /signals/visitor/export',
+    'POST /signals/visitor/import',
+    'POST /signals/visitor/dismiss'
+  ].join('\n'));
+  for (const call of calls) {
+    equal(call.init.headers.Authorization, 'Visitor ' + GOOD_TOKEN, call.url);
+    assert(call.url.indexOf('/admin/') < 0, 'admin path: ' + call.url);
+    assert(call.url.indexOf(GOOD_TOKEN) < 0, 'token placed in a URL: ' + call.url);
+    assert(JSON.stringify(call.init.body || '').indexOf(GOOD_TOKEN) < 0, 'token placed in a body');
+    equal(call.init.credentials, 'omit', call.url);
+  }
+  equal(calls[3].init.body, JSON.stringify({ transfer_code: 'bc30d9f543481df3cdde28de6a00b846' }), 'import body');
+  equal(calls[4].init.body, JSON.stringify({ id: '7295d5b6b259591901a8ae9201cc6c6b' }), 'dismiss body');
+  equal(calls[1].init.body, JSON.stringify({}), 'issue body');
 });
 
 /* ---------------- B. URL safety (pure) ---------------- */
@@ -476,6 +540,369 @@ await test('a non-array read payload cannot poison the map', async () => {
   equal(env.VoidSignalsPublic.__test.isRead('a'), false);
 });
 
+/* ---------------- E2. the portable anonymous identity ---------------- */
+
+const TOK = 'bc30d9f543481df3cdde28de6a00b846'.repeat(2);
+const ID = '1111111111111111111111111111aaaa';
+const KEY = 'voidSignals.visitor.v1';
+
+await test('only a full-length token is kept, and only in its own key', async () => {
+  const { P, local } = loadPublic();
+  const T = P.__test;
+  equal(T.rememberVisitor(TOK.toUpperCase(), ID), true, 'upper case should be accepted then normalised');
+  equal(T.visitorToken(), TOK, 'stored token is not the lower-case form');
+  equal(local.get(KEY), TOK, 'storage holds something else');
+  equal(local.size, 1, 'a second key was written');
+  for (const junk of ['', 'short', TOK + '0', 'not-hex-' + TOK.slice(4), 'Bearer hunter2', TOK.replace('b', '-'), null, undefined, 42]) {
+    const fresh = loadPublic();
+    equal(fresh.P.__test.rememberVisitor(junk, ID), false, 'accepted ' + JSON.stringify(junk));
+    equal(fresh.P.__test.visitorToken(), '', 'a bad value became a credential: ' + JSON.stringify(junk));
+    equal(fresh.local.size, 0, 'a bad value was persisted: ' + JSON.stringify(junk));
+  }
+});
+
+await test('restore reads back the stored credential and ignores junk', async () => {
+  const good = loadPublic();
+  good.local.set(KEY, TOK);
+  equal(good.P.__test.restoreVisitor(), TOK, 'a stored token was not restored');
+  equal(good.P.visitor().held, true, 'the public probe disagrees');
+  equal(good.P.visitor().identity_id, null, 'identity_id must come from a response, not storage');
+  for (const junk of ['x', TOK.slice(0, 63), TOK.toUpperCase() + 'g', '', '  ' + TOK + '  ']) {
+    const s = loadPublic();
+    s.local.set(KEY, junk);
+    const restored = s.P.__test.restoreVisitor();
+    if (junk.trim() === TOK) {
+      equal(restored, TOK, 'padded token should survive trimming');
+    } else {
+      equal(restored, '', 'junk restored as a credential: ' + JSON.stringify(junk));
+      equal(s.P.visitor().held, false, 'junk counted as an identity');
+    }
+  }
+});
+
+await test('forgetting removes the credential from storage as well as memory', async () => {
+  const { P, local } = loadPublic();
+  P.__test.rememberVisitor(TOK, ID);
+  equal(P.visitor().held, true, 'not held before forgetting');
+  P.__test.forgetVisitor();
+  equal(P.__test.visitorToken(), '', 'the token survived forgetVisitor()');
+  equal(local.has(KEY), false, 'the token survived in localStorage');
+  equal(P.visitor().identity_id, null, 'the identity id survived');
+});
+
+await test('a page with no localStorage still renders and mints nothing', async () => {
+  const throwing = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('quota'); }, removeItem() {} };
+  const { P, local } = loadPublic({ localStorage: throwing });
+  equal(P.__test.restoreVisitor(), '', 'a blocked store reported a token');
+  equal(P.__test.rememberVisitor(TOK, ID), true, 'a blocked store must not look like a failed mint');
+  equal(P.__test.visitorToken(), TOK, 'the token is useless in memory for this visit');
+  equal(local.size, 0, 'something was persisted anyway');
+});
+
+await test('a ?visitor= code is spent and then removed from the address', async () => {
+  const code = '7295d5b6b259591901a8ae9201cc6c6b';
+  const { P, history } = loadPublic({
+    location: { search: '?visitor=' + code + '&podcast=1', href: 'https://minoodar.github.io/void/?visitor=' + code + '&podcast=1' }
+  });
+  equal(P.__test.takeVisitorParam(), code, 'the code was not handed back for spending');
+  equal(history.length, 1, 'the address was not rewritten');
+  assert(history[0].indexOf('visitor') < 0, 'the credential stayed in the URL: ' + history[0]);
+  assert(history[0].indexOf('podcast=1') >= 0, 'the other parameter was dropped: ' + history[0]);
+});
+
+await test('a ?visitor= value that is not a code is stripped but never spent', async () => {
+  for (const junk of ['nope', 'x'.repeat(31), TOK, encodeURIComponent('https://evil.invalid/?a=b'), '']) {
+    const { P, history } = loadPublic({
+      location: { search: '?visitor=' + junk, href: 'https://minoodar.github.io/void/?visitor=' + junk }
+    });
+    equal(P.__test.takeVisitorParam(), '', 'a non-code was treated as a credential: ' + junk);
+    equal(history.length, 1, 'a non-code was left in the address: ' + junk);
+    assert(history[0].indexOf('visitor') < 0, 'the value stayed in the URL: ' + history[0]);
+  }
+});
+
+/* ---------------- E3. the address a scan opens ---------------- */
+
+const SCAN_CODE = '7295d5b6b259591901a8ae9201cc6c6b';
+const OTHER_ID = '22222222222222222222bbbbbb';
+const IMPORT_MINT = { status: 200, body: { ok: true, identity_id: ID, visitor_token: TOK, dismissed_count: 3, dismissal_version: 3, server_time: 1 } };
+const IMPORT_PRESENT = { status: 200, body: { ok: true, identity_id: OTHER_ID, visitor_token: null, dismissed_count: 2, dismissal_version: 2, server_time: 1 } };
+
+/* The ticks a scan needs: the import answers, the surface paints, the follow-up read
+   runs. A promise chain that has not been given its turns is a test that passes by
+   accident, so every scan test waits the same four. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0)).then(() => new Promise((r) => setTimeout(r, 0)))
+  .then(() => new Promise((r) => setTimeout(r, 0))).then(() => new Promise((r) => setTimeout(r, 0)));
+
+function scanAnswers(over) {
+  const rules = over || {};
+  const imported = [];
+  return {
+    imported,
+    respond: (url) => {
+      const u = String(url);
+      if (/\/signals\/visitor\/import$/.test(u)) {
+        imported.push(u);
+        return rules.import === null ? { status: 200, body: IMPORT_MINT.body } : (rules.import || IMPORT_MINT);
+      }
+      if (/\/signals\/visitor\/export$/.test(u)) {
+        return rules.export || { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000 } };
+      }
+      if (/\/signals\/visitor$/.test(u)) return rules.issue || { status: 201, body: { ok: true, identity_id: ID, visitor_token: TOK } };
+      /* An empty sky on purpose: FEED_PAYLOAD is declared further down this file and
+         a scan test runs before that line executes. Nothing here is about stars. */
+      if (/\/signals\/version$/.test(u)) return { status: 200, body: { ok: true, version: 7 } };
+      return { status: 200, body: { ok: true, version: 7, messages: [], profiles: {}, assignments: {} } };
+    }
+  };
+}
+
+function titleOf(dom) {
+  const all = nodeWith(dom, 'vs-import__title');
+  return all.length ? all[all.length - 1].textContent : '';
+}
+
+function linesOf(dom) {
+  return nodeWith(dom, 'vs-import__line').map((n) => n.textContent).join(' ');
+}
+
+await test('the transfer address is this page plus the ticket, in the fragment', () => {
+  const { P } = loadPublic();
+  const T = P.__test;
+  equal(T.transferUrl(SCAN_CODE), 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE, 'wrong address');
+  equal(T.transferUrl(SCAN_CODE.toUpperCase()), 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE, 'a code was not normalised');
+  for (const junk of ['', 'nope', SCAN_CODE.slice(1), SCAN_CODE + '0', TOK, 'zz30d9f543481df3cdde28de6a00b846']) {
+    equal(T.transferUrl(junk), '', 'an address was built from ' + JSON.stringify(junk));
+  }
+  const busy = loadPublic({ location: { search: '?podcast=0&visitor=x', href: 'https://minoodar.github.io/void/?podcast=0&visitor=x#galaxy' } });
+  equal(busy.P.__test.transferUrl(SCAN_CODE), 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    'the page’s own parameters rode along in the address');
+  const localhost = loadPublic({ location: { search: '?local-api=1', href: 'http://127.0.0.1:8787/index.html?local-api=1' } });
+  equal(localhost.P.__test.transferUrl(SCAN_CODE), 'http://127.0.0.1:8787/index.html#visitor=' + SCAN_CODE,
+    'a non-Pages build produced an address for the wrong origin');
+});
+
+await test('the address a device shows is the address its QR encodes', async () => {
+  let encoded = '';
+  const { dom, P } = await loadBoth({
+    stored: { [KEY]: TOK },
+    qrcode: () => ({
+      addData(t) { encoded = String(t); },
+      make() {}, getModuleCount: () => 21, isDark: () => false
+    }),
+    respond: scanAnswers().respond
+  });
+  const r = await P.exportIdentity();
+  await settle();
+  equal(r.ok, true, 'the export did not reach the surface');
+  equal(encoded, 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE, 'the QR does not encode an address: ' + encoded);
+  const shown = nodeWith(dom, 'vs-transfer__code')[0];
+  assert(!!shown, 'the surface shows no address');
+  equal(shown.textContent, encoded, 'the address on the screen is not the address in the picture');
+  assert(encoded.indexOf(TOK) < 0, 'the QR encodes the permanent credential');
+  assert(encoded.indexOf('?') < 0, 'the address carries a query string: ' + encoded);
+  equal(nodeWith(dom, 'vs-transfer__qr')[0].children.length, 1, 'the grid was never placed in the frame');
+  const note = nodeWith(dom, 'vs-transfer__note')[0];
+  assert(/scan/i.test(note.textContent) && /once/i.test(note.textContent), 'the surface does not say how the code works');
+});
+
+await test('a scanned address spends the ticket before the first read and leaves no trace', async () => {
+  const { dom, P, requests, history, local } = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: {},
+    respond: scanAnswers().respond
+  });
+  await settle();
+  equal(history.length, 1, 'the address was not rewritten');
+  assert(history[0].indexOf('visitor') < 0, 'the ticket stayed in the address: ' + history[0]);
+  equal(requests[0].url, 'https://worker.test/signals/visitor/import',
+    'the first thing a scan does is not spend the ticket: ' + requests[0].url);
+  assert(String(requests[0].init.body || '').indexOf(SCAN_CODE) >= 0, 'the ticket never reached the import call');
+  assert(!requests[0].init.headers || !requests[0].init.headers.Authorization,
+    'a device with no credential presented one');
+  equal(local.get(KEY), TOK, 'the credential the Worker minted was not stored');
+  equal(P.visitor().held, true, 'the scan left the device with no identity');
+  equal(P.counts().notice, 'result', 'the scan did not say what it did');
+  equal(titleOf(dom), 'Linked', 'wrong headline for a successful link: ' + titleOf(dom));
+  assert(/3 messages/.test(linesOf(dom)), 'the outcome does not count what came over: ' + linesOf(dom));
+});
+
+await test('a fragment ticket is read ahead of a stale query and both are stripped', () => {
+  const T = loadPublic({
+    location: { search: '?visitor=' + TOK, href: 'https://minoodar.github.io/void/?visitor=' + TOK + '#visitor=' + SCAN_CODE }
+  });
+  equal(T.P.__test.takeVisitorParam(), SCAN_CODE, 'the fragment form was not preferred');
+  assert(T.history[0].indexOf('visitor') < 0, 'a ticket survived in the rewritten address: ' + T.history[0]);
+  const stale = loadPublic({ location: { search: '', href: 'https://minoodar.github.io/void/index.html#visitor=not-a-code' } });
+  equal(stale.P.__test.takeVisitorParam(), '', 'a fragment that is not a code was spent');
+  equal(stale.history.length, 1, 'a non-code fragment was left in the address: ' + stale.history[0]);
+  assert(stale.history[0].indexOf('visitor') < 0, 'the non-code stayed: ' + stale.history[0]);
+  assert(stale.history[0].indexOf('index.html') >= 0, 'the path itself was rewritten away: ' + stale.history[0]);
+  const untouched = loadPublic({ location: { search: '?podcast=1', href: 'https://minoodar.github.io/void/?podcast=1' } });
+  equal(untouched.P.__test.takeVisitorParam(), '', 'a plain page reported a ticket');
+  equal(untouched.history.length, 0, 'a page with no ticket rewrote its own history entry');
+});
+
+await test('a device that already has an identity is asked before anything is overwritten', async () => {
+  const keep = scanAnswers();
+  const first = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: { [KEY]: TOK },
+    historyState: { voidView: 'galaxy' },
+    respond: keep.respond
+  });
+  await settle();
+  equal(first.requests.filter((q) => /\/import$/.test(q.url)).length, 0, 'a scanned ticket was spent without asking');
+  equal(first.P.visitor().held, true, 'the device lost its identity just for being asked');
+  const asked = nodeWith(first.dom, 'vs-import--ask')[0];
+  assert(!!asked, 'the surface did not ask');
+  equal(first.P.counts().notice, 'ask', 'the surface is not the question');
+  equal(first.states[0], first.env.history.state, 'the page’s own history entry was replaced by an empty object');
+  const buttons = nodeWith(first.dom, 'vs-import__button');
+  equal(buttons.length, 2, 'the question does not have two answers');
+  click(buttons[0]);
+  await settle();
+  equal(first.requests.filter((q) => /\/import$/.test(q.url)).length, 0, 'keeping this device still sent something');
+  equal(first.P.counts().declines, 1, 'the refusal was not recorded');
+  equal(first.P.counts().notice, null, 'the question stayed on screen');
+  equal(first.local.get(KEY), TOK, 'declining changed the credential');
+  equal(asked.parentNode, null, 'declining left the dialog mounted');
+
+  const take = scanAnswers({ import: IMPORT_PRESENT });
+  const second = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: { [KEY]: TOK },
+    respond: take.respond
+  });
+  await settle();
+  const yes = nodeWith(second.dom, 'vs-import__button');
+  equal(yes.length, 2, 'the question was not asked');
+  click(yes[1]);
+  await settle();
+  const spent = second.requests.filter((q) => /\/import$/.test(q.url));
+  equal(spent.length, 1, 'accepting did not spend the ticket exactly once');
+  equal(spent[0].init.headers.Authorization, 'Visitor ' + TOK, 'the accepting device did not present its own credential');
+  equal(second.local.get(KEY), TOK, 'a present import changed this device’s credential');
+  equal(second.P.visitor().identity_id, OTHER_ID, 'the device did not move onto the identity the ticket named');
+  equal(titleOf(second.dom), 'Linked', 'the outcome of an accepted transfer is wrong: ' + titleOf(second.dom));
+});
+
+await test('every refusal of a ticket is the same sentence, whoever it was for', async () => {
+  const refusals = [
+    { code: 'invalid_transfer', status: 400, headline: 'That code did not work' },
+    { code: 'too_many_identities', status: 429, headline: 'Not right now' },
+    { code: 'identity_unavailable', status: 503, headline: 'Void could not reach the network' }
+  ];
+  for (const refusal of refusals) {
+    const { dom, P, requests, local } = await loadBoth({
+      href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+      stored: {},
+      respond: scanAnswers({ import: { status: refusal.status, body: { ok: false, error: refusal.code } } }).respond
+    });
+    await settle();
+    equal(requests.filter((q) => /\/import$/.test(q.url)).length, 1, 'the ticket was tried more than once');
+    equal(P.counts().notice, 'result', 'a refusal said nothing');
+    equal(titleOf(dom), refusal.headline, 'wrong headline for ' + refusal.code + ': ' + titleOf(dom));
+    const said = linesOf(dom);
+    assert(said.length > 20, refusal.code + ' leaves the visitor with no sentence');
+    assert(!/expired/.test(said) || refusal.code !== 'invalid_transfer', 'a refusal told you the code had expired');
+    assert(!/already/.test(said) || refusal.code !== 'invalid_transfer', 'a refusal told you the code was used');
+    assert(!/[0-9a-f]{32}/.test(said), 'the refusal repeats the ticket: ' + said);
+    /* A device that could not link goes on being an ordinary visitor: the refusal
+       must not leave it unable to close a message ever again. */
+    assert(requests.some((q) => /\/signals\/visitor$/.test(q.url)), refusal.code + ' left the device with no identity of its own');
+    assert(/^[0-9a-f]{64}$/.test(String(local.get(KEY) || '')), refusal.code + ' left nothing stored for the next visit');
+    equal(P.visitor().held, true, refusal.code + ' left the visitor unrecognised to itself');
+    click(nodeWith(dom, 'vs-import__button')[0]);
+    await settle();
+    equal(P.counts().notice, null, 'Done did not close the refusal');
+  }
+});
+
+await test('a scan aimed at a Void that is already open is taken as a scan', async () => {
+  const answers = scanAnswers({ import: IMPORT_PRESENT });
+  const { env, dom, P, fireWindow, history } = await loadBoth({ stored: {}, respond: answers.respond });
+  await settle();
+  equal(answers.imported.length, 0, 'a plain visit spent a ticket that was never offered');
+  equal(history.length, 0, 'a page with no ticket rewrote its own history entry');
+  env.location.href = 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE;
+  fireWindow('hashchange');
+  await settle();
+  /* The page has had an identity since it loaded, so the late scan is answered the
+     same way a scan of an already-known device is: by asking, not by switching. */
+  equal(answers.imported.length, 0, 'a late scan overwrote the identity this page already had');
+  equal(P.counts().notice, 'ask', 'a late scan said nothing about what it would change');
+  equal(history.length, 1, 'the late ticket was not taken out of the address');
+  assert(history[0].indexOf('visitor') < 0, 'the late ticket stayed in the address: ' + history[0]);
+  click(nodeWith(dom, 'vs-import__button')[1]);
+  await settle();
+  equal(answers.imported.length, 1, 'accepting a late scan did not spend the ticket');
+  equal(nodeWith(dom, 'vs-import__title').pop().textContent, 'Linked', 'a late scan said nothing about what it did');
+});
+
+await test('nothing on the page, in an address or in a request line carries the permanent token', async () => {
+  const { env, dom, requests, history, local } = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: {},
+    qrcode: () => ({ addData() {}, make() {}, getModuleCount: () => 21, isDark: () => false }),
+    respond: scanAnswers().respond
+  });
+  await settle();
+  await env.VoidSignalsPublic.exportIdentity();
+  await settle();
+  const places = [];
+  places.push(['href', String(env.location.href)]);
+  places.push(['title', String(dom.document.title || '')]);
+  history.forEach((h, i) => places.push(['history ' + i, h]));
+  requests.forEach((q, i) => places.push(['request ' + i, q.url]));
+  dom.created.forEach((n, i) => {
+    places.push(['text ' + i, String(n.textContent || '')]);
+    places.push(['attr ' + i, Object.keys(n.attrs).map((k) => k + '=' + n.attrs[k]).join(' ')]);
+  });
+  for (const [where, value] of places) {
+    assert(value.indexOf(TOK) < 0, 'the permanent credential reached ' + where + ': ' + value.slice(0, 120));
+  }
+  equal(local.get(KEY), TOK, 'the credential that should be in storage is not there');
+});
+
+
+await test('a click hides the star for this visit even with no client to record it', async () => {
+  const { P } = loadPublic();
+  equal(P.__test.hiddenThisVisit('7295d5b6b259591901a8ae9201cc6c6b'), false, 'unknown id reported dismissed');
+  await P.dismiss('7295d5b6b259591901a8ae9201cc6c6b');
+  equal(P.__test.hiddenThisVisit('7295d5b6b259591901a8ae9201cc6c6b'), true, 'the click did not hide the star');
+  equal(P.visitor().dismissed, 1, 'the dismissal was not counted');
+  equal(P.counts().dismissals, 0, 'a write was counted without a credential');
+  await P.dismiss('7295d5b6b259591901a8ae9201cc6c6b');
+  equal(P.visitor().dismissed, 1, 'a repeat click counted twice');
+});
+
+await test('a name from Object.prototype is never a dismissal record', async () => {
+  const { P } = loadPublic();
+  for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    equal(P.__test.hiddenThisVisit(name), false, name + ' read back as dismissed');
+  }
+  await P.dismiss('constructor');
+  equal(P.__test.hiddenThisVisit('constructor'), true, 'the real key was not recorded');
+});
+
+await test('the QR grid comes from the vendored encoder, or from nothing at all', async () => {
+  const { P } = loadPublic();
+  equal(P.__test.qrModules('anything'), null, 'a grid was produced with no encoder loaded');
+  const withQr = loadPublic({
+    qrcode: () => ({ addData() {}, make() {}, getModuleCount: () => 5, isDark: (r, c) => r === c || r + c === 4 })
+  });
+  const grid = withQr.P.__test.qrModules('https://minoodar.github.io/void/?visitor=' + 'a'.repeat(32));
+  equal(grid.length, 5, 'wrong row count');
+  equal(grid[0].length, 5, 'wrong column count');
+  equal(grid[0][0], true, 'a dark module read as light');
+  equal(grid[0][1], false, 'a light module read as dark');
+  const big = loadPublic({ qrcode: () => ({ addData() {}, make() {}, getModuleCount: () => 61, isDark: () => true }) });
+  equal(big.P.__test.qrModules('x'.repeat(400)), null, 'an oversized grid was accepted');
+  const broken = loadPublic({ qrcode: () => { throw new Error('encoder missing'); } });
+  equal(broken.P.__test.qrModules('x'), null, 'a throwing encoder was fatal');
+});
+
 /* ---------------- F. Chromium 70 floor ---------------- */
 
 const publicPair = [
@@ -536,7 +963,20 @@ await test('the public layer holds no admin surface', async () => {
   match(/\/admin\//, 'admin endpoint in a public file', publicPair);
   match(/ADMIN_SECRET/, 'an admin secret in a public file', publicJs);
   match(/Authorization/, 'an authorization header in the public layer', publicJs);
-  match(/localStorage/, 'persistent storage where the brief asked for session scope', publicJs);
+  match(/Bearer/, 'a bearer credential in the public layer', publicPair);
+  match(/X-Admin-Token/, 'an admin token header in the public layer', publicPair);
+  /* Portable identity replaces the old "no persistent storage" rule, because a
+     dismissal that survives a refresh has to survive something. The scope is the
+     point: one handle, one key, holding exactly this browser's own token, while read
+     state stays in sessionStorage. */
+  const calls = publicSource.match(/\.(setItem|getItem|removeItem)\(\s*([A-Za-z_$][\w$]*)/g) || [];
+  assert(calls.length >= 5, 'no storage calls were found at all: ' + calls.join(' | '));
+  const strayKeys = calls.filter((call) => !/(TOKEN_KEY|READ_KEY)$/.test(call));
+  equal(strayKeys.length, 0, 'storage call with an unexpected key: ' + strayKeys.join(' | '));
+  equal((publicSource.match(/global\.localStorage/g) || []).length, 1, 'a second localStorage handle');
+  equal((publicSource.match(/localStorage\.\w+/g) || []).length, 0, 'localStorage reached outside its accessor');
+  assert(/var TOKEN_KEY = 'voidSignals\.visitor\.v1';/.test(publicSource), 'the token key is not the namespaced one');
+  assert(!/localStorage[\s\S]{0,80}(body|title|message)/i.test(publicSource), 'message text reached persistent storage');
 });
 
 await test('every link the layer builds is a new tab without opener access', async () => {
@@ -634,7 +1074,12 @@ async function loadBoth(opts) {
   const want = opts || {};
   const dom = makeDom();
   const session = new Map();
+  const local = new Map(want.stored ? Object.entries(want.stored) : []);
   const calls = [];
+  const requests = [];
+  const history = [];
+  const states = [];
+  const winListeners = {};
   /* Enough of a MutationObserver to prove the layer watches for the container and
      lets go of it on stop(). Real mutation delivery is the browser suite's job. */
   const observers = [];
@@ -662,8 +1107,16 @@ async function loadBoth(opts) {
        shares the host event loop, so real timers here would keep the suite
        alive for hours. Nothing under test depends on a timer firing. */
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
-    fetch: (url) => {
+    fetch: (url, init) => {
       calls.push(String(url));
+      requests.push({ url: String(url), init: init || {} });
+      if (typeof want.respond === 'function') {
+        const answered = want.respond(String(url), init || {});
+        return Promise.resolve({
+          status: answered && answered.status ? answered.status : 200,
+          text: async () => JSON.stringify(answered && answered.body ? answered.body : {})
+        });
+      }
       const body = /\/signals\/version$/.test(String(url))
         ? { ok: true, version: FEED_PAYLOAD.version }
         : /\/signals\/messages\?/.test(String(url))
@@ -671,7 +1124,14 @@ async function loadBoth(opts) {
           : FEED_PAYLOAD;
       return Promise.resolve({ status: 200, text: async () => JSON.stringify(body) });
     },
-    location: { search: '', href: 'https://minoodar.github.io/void/' },
+    location: { search: want.search || '', href: want.href || 'https://minoodar.github.io/void/' },
+    history: {
+      state: want.historyState === undefined ? null : want.historyState,
+      replaceState: (entry, title, url) => {
+        history.push(String(url));
+        states.push(entry);
+      }
+    },
     sessionStorage: {
       getItem: (k) => (session.has(k) ? session.get(k) : null),
       setItem: (k, v) => session.set(k, String(v)),
@@ -682,9 +1142,24 @@ async function loadBoth(opts) {
     innerHeight: 720,
     matchMedia: () => ({ matches: false }),
     MutationObserver: FakeObserver,
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => {
+      const l = winListeners[ev] || [];
+      const i = l.indexOf(fn);
+      if (i >= 0) l.splice(i, 1);
+    },
     __VOID_API_BASE__: 'https://worker.test'
   };
+  /* Only a page that was given a store has one: the tests that say nothing about
+     identity must go on seeing the same environment they were written against. */
+  if (want.stored) {
+    env.localStorage = {
+      getItem: (k) => (local.has(k) ? local.get(k) : null),
+      setItem: (k, v) => local.set(k, String(v)),
+      removeItem: (k) => local.delete(k)
+    };
+  }
+  if (want.qrcode) env.qrcode = want.qrcode;
   env.window = env;
   env.globalThis = env;
   vm.createContext(env);
@@ -692,9 +1167,21 @@ async function loadBoth(opts) {
   vm.runInContext(publicSource, env);
   await env.VoidSignalsPublic.refresh();
   return {
-    env, dom, musicRoot, observers, P: env.VoidSignalsPublic, calls,
-    fire: () => observers.forEach((o) => { if (o.active) o.cb([]); })
+    env, dom, musicRoot, observers, P: env.VoidSignalsPublic, calls, requests, history, states, local,
+    fire: () => observers.forEach((o) => { if (o.active) o.cb([]); }),
+    fireWindow: (ev, detail) => (winListeners[ev] || []).slice()
+      .forEach((fn) => fn(detail || { type: ev, target: env, preventDefault() {}, stopPropagation() {} }))
   };
+}
+
+function nodeWith(dom, cls) {
+  return dom.created.filter((n) => (' ' + n.className + ' ').indexOf(' ' + cls + ' ') >= 0);
+}
+
+function click(node) {
+  (node.listeners.click || []).slice().forEach((fn) => {
+    fn({ target: node, preventDefault() {}, stopPropagation() {} });
+  });
 }
 
 function hostOf(dom) {

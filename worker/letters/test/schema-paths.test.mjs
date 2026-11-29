@@ -18,7 +18,8 @@ const migrationNames = [
   "2026-11-05-reconcile-golden-folder.sql",
   "2026-11-05-secret-ink.sql",
   "2026-11-12-music-domains.sql",
-  "2026-11-26-void-signals.sql"
+  "2026-11-26-void-signals.sql",
+  "2026-11-28-signal-visitor-identity.sql"
 ];
 const requiredColumns = {
   letters: ["seq", "id", "body", "lang", "created_at", "expires_at", "secret_ink", "base_expires_at", "base_votes_net", "presence"],
@@ -41,7 +42,11 @@ const requiredColumns = {
   star_profiles: ["id", "name", "current_version", "active_version", "created_at", "updated_at"],
   star_profile_versions: ["profile_id", "version", "settings", "created_at", "created_by"],
   star_profile_assignments: ["scope", "profile_id", "updated_at"],
-  signal_state: ["singleton_id", "version"]
+  signal_state: ["singleton_id", "version"],
+  signal_visitors: ["identity_id", "created_at", "last_seen_at"],
+  signal_visitor_credentials: ["credential_hash", "identity_id", "issuer_hash", "created_at", "last_seen_at"],
+  signal_visitor_dismissals: ["identity_id", "signal_id", "dismissed_at"],
+  signal_visitor_transfers: ["code_hash", "identity_id", "created_at", "expires_at", "used_at"]
 };
 
 function database() { return new DatabaseSync(":memory:"); }
@@ -84,6 +89,13 @@ function assertWorkerSchema(db) {
   }
   for (const name of ["signal_messages_insert", "signal_messages_update", "signal_messages_delete", "star_profile_versions_insert", "star_profiles_update", "star_profile_assignments_insert", "star_profile_assignments_update", "star_profile_assignments_delete"]) {
     assert.ok(triggers.includes(name), "missing Void Signals change-counter trigger " + name);
+  }
+  // The visitor tables hold one visitor's bookkeeping, not the shared catalogue. A
+  // trigger here would bump signal_state.version on a dismissal, which is exactly the
+  // cross-visitor effect the design forbids, so none of them may carry one.
+  const triggeredOn = db.prepare("SELECT DISTINCT tbl_name FROM sqlite_master WHERE type='trigger'").all().map(x => x.tbl_name);
+  for (const name of ["signal_visitors", "signal_visitor_credentials", "signal_visitor_dismissals", "signal_visitor_transfers"]) {
+    assert.ok(!triggeredOn.includes(name), "visitor table " + name + " must not carry a change-counter trigger");
   }
   const statusCheck = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='signal_messages'").get().sql.match(/CHECK\s*\(status[^)]*\)/i) || [""])[0].replace(/\s+/g, " ").toLowerCase();
   for (const state of ["draft", "scheduled", "active", "hidden", "revoked", "expired"]) {

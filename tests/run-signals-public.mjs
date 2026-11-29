@@ -100,9 +100,19 @@ export default async function (ctx) {
   say('A6 boot used the state endpoint once, never per star',
     hits(/\/signals\/state/).length === 1 && hits(/\/signals\/messages/).length === 0,
     'state=' + hits(/\/signals\/state/).length + ' messages=' + hits(/\/signals\/messages/).length);
-  say('A7 public requests carried no credential and were all GET',
-    hits(/\/signals\//).length > 0 && hits(/\/admin\//).length === 0,
-    'public=' + hits(/\/signals\//).length + ' admin=' + hits(/\/admin\//).length);
+  /* The boot contract changed with portable identity: the page now introduces itself
+     with its own anonymous Visitor token, exactly once, and asks for nothing else.
+     No admin path and no bearer secret may appear anywhere in a public boot. */
+  const bootSignals = hits(/\/signals\//);
+  const bootAdmin = hits(/\/admin\//);
+  const bootTokens = await evl(`
+    var t = localStorage.getItem('voidSignals.visitor.v1') || '';
+    return { held: t.length, state: window.VoidSignalsPublic.visitor().state };`);
+  say('A7 public boot touches only /signals, mints one identity, and stores only its token',
+    bootSignals.length > 0 && bootAdmin.length === 0 &&
+    hits(/\/signals\/visitor$/).length === 1 && bootTokens.held === 64 && bootTokens.state === 'minted',
+    'public=' + bootSignals.length + ' admin=' + bootAdmin.length +
+    ' issue=' + hits(/\/signals\/visitor$/).length + ' ' + JSON.stringify(bootTokens));
   say('A8 zero exceptions and zero console errors on boot',
     ctx.exceptions.length === 0 && ctx.consoleErrors.length === 0,
     'exceptions=' + JSON.stringify(ctx.exceptions.slice(0, 2)) + ' console=' + JSON.stringify(ctx.consoleErrors.slice(0, 2)));
@@ -421,15 +431,26 @@ export default async function (ctx) {
   const readDom = await evl(`
     var b = document.querySelector('[data-signal-id="${LIVE_ID}"]');
     var other = document.querySelector('.vs-sig:not([data-signal-id="${LIVE_ID}"])');
+    var holding = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if ((localStorage.getItem(k) || '').indexOf('${LIVE_ID}') >= 0) holding.push(k);
+    }
     return { cls: b.className, opacity: getComputedStyle(b).opacity,
              otherCls: other ? other.className : '',
              stored: (sessionStorage.getItem('voidSignals.read.v1') || ''),
-             local: Object.keys(localStorage).filter(function (k) { return /signal/i.test(k); }).join(',') };`);
+             signalKeys: Object.keys(localStorage).filter(function (k) { return /^voidSignals\\./.test(k); }).sort().join(','),
+             holding: holding.join(',') };`);
   say('D2 read stars look read, unread stars stay bright',
     /is-read/.test(readDom.cls) && Number(readDom.opacity) < 0.6 && !/is-read/.test(readDom.otherCls),
     JSON.stringify(readDom));
-  say('D3 read state lives in sessionStorage only',
-    readDom.stored.indexOf(LIVE_ID) !== -1 && readDom.local === '', readDom.stored.slice(0, 80) + ' | ls=' + readDom.local);
+  /* Read marks are per-session and stay in sessionStorage. The one thing allowed to
+     outlive a reload is this browser's own anonymous token — a 64-hex credential, never
+     a message id, a title or a body — and the shell's own keys are none of our business. */
+  say('D3 read state lives in sessionStorage, and localStorage holds only the visitor token',
+    readDom.stored.indexOf(LIVE_ID) !== -1 && readDom.holding === '' &&
+    (readDom.signalKeys === '' || readDom.signalKeys === 'voidSignals.visitor.v1'),
+    readDom.stored.slice(0, 80) + ' | voidSignals keys=' + readDom.signalKeys + ' | holding=' + readDom.holding);
   await ctx.navigate(PAGE);
   await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'restar after reload', 15000);
   const afterReload = await evl(`
@@ -988,5 +1009,404 @@ export default async function (ctx) {
     ctx.exceptions.length === 0 && ctx.consoleErrors.length === 0,
     'exceptions=' + ctx.exceptions.length + ' console=' + ctx.consoleErrors.length);
   await ctx.shot('acceptance-path');
+
+  /* ================= L. portable anonymous visitor identity ================= */
+  {
+  const MANUAL_ID = '7295d5b6b259591901a8ae9201cc6c6b';
+  const RELEASE_ID = '1111111111111111111111111111aaaa';
+  const TOKEN_KEY = 'voidSignals.visitor.v1';
+  const ALL_THREE = [RELEASE_ID, MANUAL_ID, LIVE_ID].sort().join(',');
+  const TWO_LEFT = [LIVE_ID, MANUAL_ID].sort().join(',');
+  const exceptionsBefore = ctx.exceptions.length;
+  const consoleBefore = ctx.consoleErrors.length;
+
+  const centre = (id) => evl(`
+    var b = document.querySelector('.vs-sig[data-signal-id="${id}"]');
+    if (!b) return null;
+    var r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
+  const wipe = () => evl(`localStorage.removeItem('${TOKEN_KEY}'); sessionStorage.clear(); return true;`);
+  const sky = () => evl(`
+    var v = window.VoidSignalsPublic.visitor();
+    return { held: v.held, state: v.state, id: v.identity_id, dismissed: v.dismissed,
+             stars: [].map.call(document.querySelectorAll('.vs-sig'),
+               function (b) { return b.getAttribute('data-signal-id'); }).sort().join(','),
+             token: localStorage.getItem('${TOKEN_KEY}') || '',
+             search: String(location.search), hash: String(location.hash) };`);
+  /* A page that already holds a credential never re-presents it, so identity_id is only
+     ever learned from a response. What the token still resolves to is the Worker's
+     answer, and asking it directly is the honest way to compare two visits. */
+  const identityBehind = (token) => fetch(MOCK + '/signals/visitor', {
+    headers: { Authorization: 'Visitor ' + token }
+  }).then((r) => r.json());
+
+  await mock('/__reset');
+  await wipe();
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L boot', 15000);
+  const versionAtStart = (await mock('/signals/version')).version;
+  const first = await sky();
+  const store1 = await mock('/__visitors');
+  say('L1 a first visit mints one anonymous identity and stores only its own token',
+    first.held === true && first.state === 'minted' && /^[0-9a-f]{64}$/.test(first.token) &&
+    first.id && /^[0-9a-f]{32}$/.test(first.id) && store1.identities === 1 && store1.credentials === 1 &&
+    first.token !== first.id,
+    JSON.stringify({ held: first.held, state: first.state, id: first.id, credentials: store1.credentials }));
+
+  await evl(`window.__auth = []; window.__origFetch = window.fetch;
+    window.fetch = function (u, i) {
+      if (String(u).indexOf('/signals') >= 0) {
+        window.__auth.push(i && i.headers ? String(i.headers.Authorization || '(none)') : '(no init)');
+      }
+      return window.__origFetch.apply(this, arguments);
+    };
+    return true;`);
+  await evl('return window.VoidSignalsPublic.refresh();');
+  const auth = await evl(`var a = window.__auth.slice(0); window.fetch = window.__origFetch; return a;`);
+  say('L2 the page asks only as itself: the Visitor scheme on every signal call, never a bearer secret',
+    auth.length > 0 && auth.every((a) => /^Visitor [0-9a-f]{64}$/.test(a)),
+    auth.map((a) => a.split(' ')[0]).join(',') + ' (' + auth.length + ' calls)');
+
+  const clickPoint = await centre(RELEASE_ID);
+  await ctx.mouseClick(clickPoint.x, clickPoint.y);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-reveal')", 'L3 reveal opens', 8000);
+  const reveal = await evl(`
+    var d = document.querySelector('dialog.vs-reveal');
+    var c = d.querySelector('.vs-reveal__carry');
+    return { title: d.querySelector('.vs-reveal__title').textContent,
+             carry: c ? c.textContent : null,
+             hidden: !document.querySelector('.vs-sig[data-signal-id="${RELEASE_ID}"]'),
+             others: document.querySelectorAll('.vs-sig').length };`);
+  const store2 = await mock('/__visitors');
+  const mine = (store2.dismissed || {})[first.id] || {};
+  say('L3 opening an automatic message records one dismissal for this identity and takes its star',
+    reveal.carry === 'Close these on my other device' && reveal.hidden && reveal.others === 2 &&
+    Object.keys(mine).length === 1 && !!mine[RELEASE_ID],
+    JSON.stringify({ carry: reveal.carry, gone: reveal.hidden, rest: reveal.others, mine: Object.keys(mine) }));
+
+  await tap('dialog.vs-reveal .vs-reveal__carry');
+  await ctx.waitFor("!!document.querySelector('dialog.vs-transfer')", 'L3 transfer surface', 8000);
+  const transfer = await evl(`
+    var d = document.querySelector('dialog.vs-transfer');
+    var svg = d.querySelector('svg'), path = d.querySelector('svg path');
+    var shown = (d.querySelector('.vs-transfer__code') || {}).textContent || '';
+    var ticket = shown.match(/#visitor=([0-9a-f]{32})$/);
+    return { open: d.hasAttribute('open'),
+             address: shown,
+             code: ticket ? ticket[1] : '',
+             viewBox: svg ? svg.getAttribute('viewBox') : null,
+             qrLabel: svg ? svg.getAttribute('aria-label') : null,
+             pathLen: path ? String(path.getAttribute('d') || '').length : 0,
+             degraded: !!d.querySelector('.vs-transfer__qr--empty'),
+             links: d.querySelectorAll('a').length,
+             pe: getComputedStyle(d).pointerEvents, z: getComputedStyle(d).zIndex };`);
+  const EXPORT_CODE = transfer.code;
+  const EXPORT_ADDRESS = transfer.address;
+  /* What matters is not the number in a rule but which surface the engine paints on
+     top and takes the click: the void-domains ID rule pins every child of the Galaxy
+     container to z-index 2, so the dialogs win their layer by DOM order, the same way
+     the reveal does in C8. */
+  const layered = await evl(`
+    var d = document.querySelector('dialog.vs-transfer');
+    var r = d.querySelector('.vs-transfer__qr').getBoundingClientRect();
+    var hit = document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2));
+    return { inside: !!(hit && d.contains(hit)), modal: d.open === true,
+             pe: getComputedStyle(d).pointerEvents, dialogs: document.querySelectorAll('dialog').length };`);
+  /* Picture and words are compared by re-encoding the address shown, in the page, with
+     the same vendored encoder the layer used: if the grid stood for anything else —
+     the bare ticket, a query form, a credential — the module path would not match. */
+  const reencoded = await evl(`
+    var d = document.querySelector('dialog.vs-transfer');
+    var shown = (d.querySelector('.vs-transfer__code') || {}).textContent || '';
+    var held = localStorage.getItem('${TOKEN_KEY}') || '';
+    var q = window.qrcode(0, 'M'); q.addData(shown); q.make();
+    var size = q.getModuleCount(), dd = '', r, c, runs, x;
+    for (r = 0; r < size; r++) {
+      c = 0;
+      while (c < size) {
+        if (!q.isDark(r, c)) { c++; continue; }
+        runs = 1;
+        while (c + runs < size && q.isDark(r, c + runs)) runs++;
+        x = c;
+        dd += 'M' + x + ' ' + r + 'h' + runs + 'v1h-' + runs + 'z';
+        c += runs;
+      }
+    }
+    return { same: d.querySelector('svg path').getAttribute('d') === dd,
+             grid: '0 0 ' + size + ' ' + size,
+             hasToken: held.length === 64 && shown.indexOf(held) >= 0 };`);
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await ctx.waitFor("!document.querySelector('dialog.vs-transfer')", 'L3 transfer closes', 5000);
+  await evl('return window.VoidSignalsPublic.close();');
+  say('L4 export shows a scannable address: the grid encodes exactly the address on screen, the page itself holds no link to it',
+    transfer.open && /^[0-9a-f]{32}$/.test(EXPORT_CODE) &&
+    EXPORT_ADDRESS === MOCK + '/index.html#visitor=' + EXPORT_CODE &&
+    transfer.pathLen > 40 && !transfer.degraded && transfer.links === 0 &&
+    /^0 0 \d{2,3} \d{2,3}$/.test(transfer.viewBox) && /scan/i.test(String(transfer.qrLabel)) &&
+    layered.inside && layered.pe === 'auto' && reencoded.same && reencoded.grid === transfer.viewBox &&
+    !reencoded.hasToken,
+    JSON.stringify({ address: EXPORT_ADDRESS.replace(MOCK, ''), modules: transfer.viewBox,
+                     pathLen: transfer.pathLen, links: transfer.links, hitInside: layered.inside,
+                     modal: layered.modal, dialogs: layered.dialogs, gridMatches: reencoded.same,
+                     tokenShown: reencoded.hasToken }));
+
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 2", 'L5 reload', 15000);
+  const reload = await sky();
+  const reloaded = await identityBehind(reload.token);
+  say('L5 after a reload the star is still gone with no local record: the Worker is the memory',
+    reload.stars === TWO_LEFT && reloaded.identity_id === first.id &&
+    reloaded.dismissed_signal_ids.join(',') === RELEASE_ID && reload.dismissed === 0 &&
+    reload.token === first.token,
+    JSON.stringify({ stars: reload.stars.length, sameId: reloaded.identity_id === first.id,
+                     localRecords: reload.dismissed, dismissed: reloaded.dismissed_signal_ids,
+                     sameToken: reload.token === first.token }));
+
+  await wipe();
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L6 second device', 15000);
+  const other = await sky();
+  const store3 = await mock('/__visitors');
+  say('L6 a different device sees the message the first one closed, as its own anonymous self',
+    other.stars === ALL_THREE && other.id !== first.id && other.token !== first.token &&
+    store3.identities === 2 && Object.keys((store3.dismissed || {})[other.id] || {}).length === 0,
+    JSON.stringify({ stars: other.stars === ALL_THREE, ids: store3.identities, creds: store3.credentials }));
+
+  const manualPoint = await centre(MANUAL_ID);
+  await ctx.mouseClick(manualPoint.x, manualPoint.y);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-reveal')", 'L7 manual reveal', 8000);
+  const manual = await evl(`
+    var d = document.querySelector('dialog.vs-reveal');
+    return { title: d.querySelector('.vs-reveal__title').textContent,
+             carry: !!d.querySelector('.vs-reveal__carry'),
+             stars: document.querySelectorAll('.vs-sig').length };`);
+  await evl('return window.VoidSignalsPublic.close();');
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L7 reload', 15000);
+  const store4 = await mock('/__visitors');
+  const otherDismissed = Object.keys((store4.dismissed || {})[other.id] || {});
+  say('L7 an operator message is not dismissed by being read, and offers no carry link',
+    manual.carry === false && manual.title === 'تست 2' && otherDismissed.length === 0 &&
+    (await sky()).stars === ALL_THREE,
+    JSON.stringify({ carry: manual.carry, title: manual.title, dismissed: otherDismissed }));
+
+  await wipe();
+  /* A camera scan opens the address in a fresh document, and that is the case being
+     proved here; a scan aimed at a page that is already open is a different question,
+     and it is proved as one below. Setting the hash and reloading in the same
+     statement gives the fresh document without inventing a URL the layer would not
+     have to handle: the reload starts before the hash-change listener can run, and the
+     ticket survives in the address the new page reads. */
+  await evl(`location.hash = '#visitor=${EXPORT_CODE}'; location.reload(); return true;`);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 2", 'L8 import', 15000);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-import--result')", 'L8 outcome', 8000);
+  const carried = await sky();
+  const outcome = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    var held = localStorage.getItem('${TOKEN_KEY}') || '';
+    var text = [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' ');
+    return { title: d.querySelector('.vs-import__title').textContent, lines: text,
+             buttons: d.querySelectorAll('.vs-import__button').length,
+             modal: d.open === true,
+             hasToken: held.length === 64 && String(d.textContent).indexOf(held) >= 0,
+             hasTicket: String(d.textContent).indexOf('${EXPORT_CODE}') >= 0 };`);
+  await tap('dialog.vs-import--result .vs-import__button');
+  await ctx.waitFor("!document.querySelector('dialog.vs-import--result')", 'L8 outcome closes', 5000);
+  const store5 = await mock('/__visitors');
+  const carriedRecord = Object.keys((store5.dismissed || {})[first.id] || {});
+  const rec = await (await fetch(MOCK + '/signals/visitor', { headers: { Authorization: 'Visitor ' + carried.token } })).json();
+  say('L8 scanning the address spends the ticket before the first read and says what it did',
+    carried.id === first.id && carried.stars === TWO_LEFT &&
+    carried.search.indexOf('visitor') < 0 && carried.hash.indexOf('visitor') < 0 &&
+    /^[0-9a-f]{64}$/.test(carried.token) && carried.token !== first.token &&
+    carriedRecord.length === 1 && rec.dismissed_signal_ids.join(',') === RELEASE_ID && rec.identity_id === first.id &&
+    outcome.title === 'Linked' && /One message you had already closed stays closed/.test(outcome.lines) &&
+    outcome.buttons === 1 && outcome.modal === true && outcome.hasToken === false && outcome.hasTicket === false,
+    JSON.stringify({ sameIdentity: carried.id === first.id, newToken: carried.token !== first.token,
+                     search: carried.search, hash: carried.hash, dismissed: rec.dismissed_signal_ids,
+                     said: outcome.title + ' — ' + outcome.lines.slice(0, 60) }));
+  await ctx.shot('imported-device');
+
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 2", 'L9 reload after import', 15000);
+  const carriedAgain = await sky();
+  const carriedOwn = await identityBehind(carriedAgain.token);
+  const spent = ((await mock('/__visitors')).transfers || []).filter((t) => t.code === EXPORT_CODE);
+  say('L9 the imported device keeps the record on its own reload and never replays the code',
+    carriedAgain.stars === TWO_LEFT && carriedOwn.identity_id === first.id &&
+    carriedOwn.dismissed_signal_ids.join(',') === RELEASE_ID && carriedAgain.token === carried.token &&
+    spent.length === 1 && !!spent[0].used_at,
+    JSON.stringify({ stars: carriedAgain.stars === TWO_LEFT, sameId: carriedOwn.identity_id === first.id,
+                     dismissed: carriedOwn.dismissed_signal_ids, tickets: spent.length,
+                     used: spent[0] && !!spent[0].used_at }));
+
+  await wipe();
+  await evl(`location.hash = '#visitor=${EXPORT_CODE}'; location.reload(); return true;`);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L10 replay', 15000);
+  const replay = await sky();
+  await ctx.waitFor("!!document.querySelector('dialog.vs-import--result')", 'L10 refusal surface', 8000);
+  const refusal = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' ') };`);
+  await tap('dialog.vs-import--result .vs-import__button');
+  await ctx.waitFor("!document.querySelector('dialog.vs-import--result')", 'L10 refusal closes', 5000);
+  /* lastError is a live field and the feed read that follows a refused import clears it,
+     so the refusal is asked for directly instead of caught in passing. The debug door
+     takes a code as an argument and is not a visitor action, so it stays silent. */
+  const quiet = await evl(`var c = window.VoidSignalsPublic.counts();
+    return { dialogs: document.querySelectorAll('dialog[open]').length, exceptions: 0,
+             error: String(c.lastError), imports: c.imports };`);
+  const refused = await evl(`return window.VoidSignalsPublic.importIdentity('${EXPORT_CODE}')
+    .then(function (r) { return { ok: r.ok, status: r.status, code: r.code }; });`);
+  say('L10 a replayed code buys nothing and explains nothing: a fresh identity, one plain refusal, no oracle',
+    replay.stars === ALL_THREE && replay.id !== first.id && replay.id !== carried.id &&
+    replay.search.indexOf('visitor') < 0 && replay.hash.indexOf('visitor') < 0 &&
+    refused.ok === false && refused.status === 400 && refused.code === 'invalid_transfer' &&
+    quiet.dialogs === 0 && refusal.title === 'That code did not work' &&
+    !/expired|already|used/.test(refusal.lines) && /[0-9a-f]{32}/.test(refusal.lines) === false,
+    JSON.stringify({ stars: replay.stars === ALL_THREE, refused: refused.code + '/' + refused.status,
+                     minted: replay.id !== carried.id, apiDialogs: quiet.dialogs,
+                     said: refusal.title + ' — ' + refusal.lines.slice(0, 72) }));
+
+  await wipe();
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L11 clean device', 15000);
+  const beforeFail = await sky();
+  await mock('/__fail?mode=500');
+  await evl('return window.VoidSignalsPublic.refresh();');
+  const afterFail = await sky();
+  await mock('/__fail?mode=off');
+  await evl('return window.VoidSignalsPublic.refresh();');
+  say('L11 an outage changes neither the sky nor the identity, and the layer does not re-mint',
+    beforeFail.stars === ALL_THREE && afterFail.stars === beforeFail.stars && afterFail.id === beforeFail.id,
+    JSON.stringify({ before: beforeFail.stars === ALL_THREE, after: afterFail.stars === ALL_THREE,
+                     sameIdentity: afterFail.id === beforeFail.id }));
+
+  const versionNow = (await mock('/signals/version')).version;
+  const kinds = ((await mock('/__writes')).writes || []).map((w) => w.kind);
+  const odd = kinds.filter((k) => ['issue', 'export', 'import', 'dismiss'].indexOf(k) < 0);
+  say('L12 nothing a visitor did moved the shared catalogue version or wrote a catalogue row',
+    versionNow === versionAtStart && odd.length === 0 && kinds.indexOf('dismiss') > 0,
+    'version=' + versionNow + '/' + versionAtStart + ' writes=' + kinds.join(','));
+
+  await wipe();
+  const storeBeforeFlag = await mock('/__visitors');
+  await ctx.navigate(MOCK + '/index.html?local-api=1&signals=0');
+  await ctx.sleep(1200);
+  const flagged = await evl(`
+    return { token: localStorage.getItem('${TOKEN_KEY}') || '',
+             calls: (window.__auth || []).length,
+             present: !!document.getElementById('void-signals-layer') };`);
+  const storeAfterFlag = await mock('/__visitors');
+  say('L13 ?signals=0 mints no identity and stores no credential',
+    flagged.token === '' && flagged.present === false &&
+    storeAfterFlag.identities === storeBeforeFlag.identities &&
+    storeAfterFlag.credentials === storeBeforeFlag.credentials,
+    JSON.stringify({ token: flagged.token.length, ids: storeAfterFlag.identities,
+                     creds: storeAfterFlag.credentials }));
+
+  /* ---------------- the consent question, in a real browser ---------------- */
+
+  await wipe();
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L14 device one', 15000);
+  const deviceOne = await sky();
+  const oneStar = await centre(RELEASE_ID);
+  await ctx.mouseClick(oneStar.x, oneStar.y);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-reveal')", 'L14 reveal', 8000);
+  await tap('dialog.vs-reveal .vs-reveal__carry');
+  await ctx.waitFor("!!document.querySelector('dialog.vs-transfer')", 'L14 transfer', 8000);
+  const addressOne = await evl(`return (document.querySelector('.vs-transfer__code') || {}).textContent || '';`);
+  const TICKET_ONE = (addressOne.match(/#visitor=([0-9a-f]{32})$/) || [])[1] || '';
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await ctx.waitFor("!document.querySelector('dialog.vs-transfer')", 'L14 transfer closes', 5000);
+  await evl('return window.VoidSignalsPublic.close();');
+  const oneRecord = await identityBehind(deviceOne.token);
+  say('L14 a second device builds its own record and offers its own address',
+    /^[0-9a-f]{32}$/.test(TICKET_ONE) && deviceOne.id !== first.id && deviceOne.token !== first.token &&
+    oneRecord.dismissed_signal_ids.join(',') === RELEASE_ID,
+    JSON.stringify({ ticket: TICKET_ONE.slice(0, 6) + '…', identity: deviceOne.id,
+                     dismissed: oneRecord.dismissed_signal_ids }));
+
+  await wipe();
+  await ctx.navigate(PAGE);
+  await ctx.waitFor("document.querySelectorAll('#void-signals-layer .vs-sig').length === 3", 'L15 device two', 15000);
+  const deviceTwo = await sky();
+  const importCount = async () => ((await mock('/__writes')).writes || []).filter((w) => w.kind === 'import').length;
+  const ticketRow = async () => ((await mock('/__visitors')).transfers || []).filter((t) => t.code === TICKET_ONE)[0];
+  const importsBefore = await importCount();
+  const ticketBefore = await ticketRow();
+  await ctx.navigate(MOCK + '/index.html?local-api=1#visitor=' + TICKET_ONE);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-import--ask')", 'L15 consent asked', 10000);
+  const ask = await evl(`
+    var d = document.querySelector('dialog.vs-import--ask');
+    var held = localStorage.getItem('${TOKEN_KEY}') || '';
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' '),
+             labels: [].map.call(d.querySelectorAll('.vs-import__button'), function (b) { return b.textContent; }),
+             primary: d.querySelectorAll('.vs-import__button--primary').length,
+             modal: d.open === true,
+             hasToken: held.length === 64 && String(d.textContent).indexOf(held) >= 0 };`);
+  await tap('dialog.vs-import--ask .vs-import__button');
+  await ctx.waitFor("!document.querySelector('dialog.vs-import--ask')", 'L15 question closed', 5000);
+  await ctx.sleep(500);
+  const kept = await sky();
+  const importsAfterKeep = await importCount();
+  const ticketAfterKeep = await ticketRow();
+  say('L15 a device that already has an identity is asked first, and keeping it sends nothing',
+    ask.title === 'This device already has its own Void' && ask.labels.length === 2 &&
+    ask.labels[0] === 'Keep this device' && ask.primary === 1 && ask.modal === true && ask.hasToken === false &&
+    importsAfterKeep === importsBefore && kept.token === deviceTwo.token && kept.id === deviceTwo.id &&
+    kept.stars === ALL_THREE && !ticketAfterKeep.used_at && ticketBefore && !ticketBefore.used_at &&
+    kept.hash.indexOf('visitor') < 0 && kept.search.indexOf('visitor') < 0,
+    JSON.stringify({ asked: ask.title, buttons: ask.labels.join('/'), imports: importsAfterKeep - importsBefore,
+                     sameToken: kept.token === deviceTwo.token, stars: kept.stars,
+                     ticketStillOpen: !ticketAfterKeep.used_at, hash: kept.hash }));
+
+  await ctx.navigate(MOCK + '/index.html?local-api=1#visitor=' + TICKET_ONE);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-import--ask')", 'L16 asked again', 10000);
+  await tap('dialog.vs-import--ask .vs-import__button--primary');
+  await ctx.waitFor("!!document.querySelector('dialog.vs-import--result')", 'L16 outcome', 10000);
+  const merged = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' ') };`);
+  await tap('dialog.vs-import--result .vs-import__button');
+  await ctx.waitFor("!document.querySelector('dialog.vs-import--result')", 'L16 outcome closes', 5000);
+  const joined = await sky();
+  const joinedBehind = await identityBehind(joined.token);
+  const ticketUsed = await ticketRow();
+  say('L16 accepting merges onto the other identity, keeps this device’s own credential, and spends the ticket once',
+    joined.token === deviceTwo.token && joined.stars === TWO_LEFT &&
+    joinedBehind.identity_id === deviceOne.id &&
+    joinedBehind.dismissed_signal_ids.join(',') === RELEASE_ID &&
+    merged.title === 'Linked' && /One message you had already closed stays closed/.test(merged.lines) &&
+    !!ticketUsed.used_at && (await importCount()) === importsBefore + 1,
+    JSON.stringify({ sameToken: joined.token === deviceTwo.token, stars: joined.stars,
+                     identity: joinedBehind.identity_id === deviceOne.id,
+                     dismissed: joinedBehind.dismissed_signal_ids, said: merged.title + ' — ' + merged.lines.slice(0, 54),
+                     spent: !!ticketUsed.used_at }));
+
+  const traffic = (await mock('/__requests')).log || [];
+  const secrets = [EXPORT_CODE, TICKET_ONE, first.token, deviceOne.token, deviceTwo.token, carried.token];
+  const leaked = traffic.filter((r) => {
+    const hay = String(r.target || '') + ' ' + String(r.referer || '');
+    return secrets.some((s) => s && hay.indexOf(s) >= 0);
+  });
+  const documents = traffic.filter((r) => r.method === 'GET' && /\.html$/.test(String(r.path)));
+  say('L17 neither ticket nor credential ever crossed the wire: no request target and no Referer carried one',
+    traffic.length > 40 && leaked.length === 0 && documents.length >= 6 &&
+    documents.every((d) => String(d.search || '').indexOf('visitor') < 0),
+    JSON.stringify({ requests: traffic.length, documents: documents.length, leaked: leaked.length,
+                    samples: leaked.slice(0, 2).map((l) => l.method + ' ' + l.target) }));
+
+  say('L18 the whole identity flow ran without a page error',
+    ctx.exceptions.length === exceptionsBefore && ctx.consoleErrors.length === consoleBefore,
+    'exceptions=' + (ctx.exceptions.length - exceptionsBefore) +
+    ' console=' + (ctx.consoleErrors.length - consoleBefore) + ' ' +
+    ctx.exceptions.slice(exceptionsBefore).join(' | ').slice(0, 200));
+  }
+  await ctx.shot('visitor-identity');
   return { pass: true };
 }

@@ -33,6 +33,25 @@ A Pages push does not deploy D1/R2 or run migrations. The Worker is deployed by
 Workers Builds on `main`; `.github/workflows/deploy-letters-worker.yml` is a
 manual-only fallback. Do not conflate the two.
 
+## Visitor identity release (Signals Phase 1)
+
+`worker/letters/migrations/2026-11-28-signal-visitor-identity.sql` is additive: it
+creates `signal_visitor_credentials`, `signal_visitor_dismissals` and
+`signal_visitor_transfers` with their indexes, touches no existing table, and adds no
+trigger. It is already represented in `schema.sql`, so a fresh database (Path A) needs
+only `schema.sql`, and a legacy database (Path B) replays it last. Apply it to
+**`void-galaxy-letters-db`** *before* the Worker that reads it is deployed — every
+identity route answers `503 unavailable` when the D1 binding, the
+`VISITOR_IDENTITY_SECRET` or these tables are missing, so an un-migrated database fails
+closed rather than minting a half-identity.
+
+The QR a visitor exports is the page's own address with the one-time transfer ticket in
+the **fragment** (`…/void/#visitor=<32 hex>`); `transferUrl()` strips any search and
+hash first. Fragments are not sent to the origin, so the ticket never reaches Pages
+request logs, CDNs or `Referer`. The permanent visitor token is never in a URL, a log,
+or a public response — only the ticket is. A page that already holds an identity is
+asked before it rebinds, and the ticket is left unspent if the visitor declines.
+
 ## Support-panel regression guard
 
 The three-option Support panel must remain intact in every production release:

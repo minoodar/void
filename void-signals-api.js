@@ -2,13 +2,19 @@
  *
  * One place that knows the shapes of /signals and /admin/signals: paths, snake_code
  * errors, unix-second timestamps, optimistic-conversion fields and the profile settings
- * allowlist. It never reads or stores a credential itself: callers hand it a transport.
+ * allowlist. It never reads or stores a credential itself: callers hand it a transport,
+ * and the page transport may hand back a visitor token for the public calls.
  *
  *   var api = VoidSignalsApi.create(function (path, options) {
  *     return fetch(base + path, options).then(asResult);   // {status,data,network,timeout}
  *   });
- *   api.state().then(...)          // public, no credential
+ *   api.state().then(...)          // public
  *   api.admin.list({status:'active'}).then(...)   // admin, transport adds the credential
+ *
+ * The public half is the only one that can carry a credential, and then only the
+ * visitor's own anonymous `Authorization: Visitor <token>` supplied by the caller. The
+ * admin credential never travels through forPage(), and a visitor token never reaches
+ * an /admin/* path: createForPage() attaches it only when the path starts /signals.
  */
 (function (global) {
   'use strict';
@@ -20,7 +26,9 @@
   };
 
   var IMPORTANCES = ['ambient', 'important'];
-  var CATEGORIES = ['general', 'release', 'event', 'milestone', 'maintenance'];
+  // 'music' and 'podcast' are the categories the automatic publication events
+  // carry; the admin composer and the Star Studio scopes read this one list.
+  var CATEGORIES = ['general', 'release', 'event', 'milestone', 'maintenance', 'music', 'podcast'];
   var STATUSES = ['draft', 'scheduled', 'active', 'hidden', 'revoked', 'expired'];
   var METADATA_KEYS = ['lang', 'icon', 'tone', 'occasion'];
 
@@ -74,7 +82,8 @@
     body_too_short: 'The message body needs at least 3 characters.',
     body_too_long: 'The message body is too long.',
     body_too_large: 'That message is too large to send.',
-    markup_prohibited: 'Markup and control characters are not allowed in a signal.',
+    control_characters_prohibited: 'Control or invisible characters are not allowed in a signal.',
+    invalid_unicode: 'That text contains a character that cannot be stored.',
     link_prohibited: 'Links and domain names do not belong in a signal.',
     text_invalid: 'That text could not be accepted.',
     category_unknown: 'Pick one of the known categories.',
@@ -120,6 +129,15 @@
     glowTransitionMs_must_be_number: 'Glow transition must be a number.',
     drift_must_be_number: 'Drift must be a number.',
     presentation_belongs_in_a_profile: 'Appearance lives in a profile, not in a message.',
+    /* Visitor identity. Every one of these is a thing a visitor can act on, and none of
+       them mentions a table, a token or another person's data. */
+    visitor_required: 'This browser has no visitor identity yet.',
+    identity_unavailable: 'Visitor identities cannot be created right now. Nothing you dismissed is lost.',
+    invalid_transfer: 'That code is not usable. Codes are single-use and expire in minutes, so ask for a new one.',
+    transfer_limit: 'You have used several codes already. Wait an hour before making another.',
+    too_many_identities: 'This network has created many identities just now. Wait an hour before trying again.',
+    invalid_json: 'The request could not be read.',
+    payload_too_large: 'That request is too large to send.',
     metadata_too_large: 'Too much extra data was attached to the message.',
     metadata_key_not_allowed: 'That message field is not one of the allowed extras.',
     actor_invalid: 'The author label is not valid.',
@@ -235,18 +253,30 @@
     return parts.length ? '?' + parts.join('&') : '';
   }
 
+  function visitorLens(d) {
+    var v = d && d.visitor;
+    if (!v || typeof v !== 'object') return null;
+    return {
+      identity_id: typeof v.identity_id === 'string' ? v.identity_id : null,
+      dismissed_count: Number(v.dismissed_count) || 0,
+      dismissal_version: Number(v.dismissal_version) || 0
+    };
+  }
+
   function create(transport) {
     function call(path, options) { return transport(path, options || {}); }
 
     var publicApi = {
       health: function () {
         return call('/signals/version').then(function (r) {
-          return done(r, function (d) { return { version: Number(d.version) || 0 }; });
+          return done(r, function (d) { return { version: Number(d.version) || 0, visitor: visitorLens(d) }; });
         });
       },
       feed: function (limit) {
         return call('/signals/messages' + query({ limit: limit })).then(function (r) {
-          return done(r, function (d) { return { version: d.version, messages: d.messages || [] }; });
+          return done(r, function (d) {
+            return { version: d.version, messages: d.messages || [], visitor: visitorLens(d) };
+          });
         });
       },
       message: function (id) {
@@ -269,9 +299,64 @@
           return done(r, function (d) {
             return {
               version: d.version, server_time: d.server_time, messages: d.messages || [],
-              profiles: d.profiles || {}, assignments: d.assignments || { global: null, byCategory: {}, byImportance: {} }
+              profiles: d.profiles || {}, assignments: d.assignments || { global: null, byCategory: {}, byImportance: {} },
+              visitor: visitorLens(d)
             };
           });
+        });
+      }
+    };
+
+    /* The portable anonymous identity. Nothing here stores the token: the caller owns
+       storage and hands the same token back through the transport, so a client that
+       keeps it somewhere unsafe is a change in one file, not in this contract.
+       issue() and import() are the only two answers that ever contain a token. */
+    publicApi.visitor = {
+      doc: function () {
+        return call('/signals/visitor').then(function (r) {
+          return done(r, function (d) {
+            return {
+              identity_id: d.identity_id, created_at: d.created_at, last_seen_at: d.last_seen_at,
+              dismissed_count: Number(d.dismissed_count) || 0,
+              dismissal_version: Number(d.dismissal_version) || 0,
+              dismissed_signal_ids: d.dismissed_signal_ids || [], server_time: d.server_time
+            };
+          });
+        });
+      },
+      issue: function () {
+        return call('/signals/visitor', { method: 'POST', body: {} }).then(function (r) {
+          return done(r, function (d) {
+            return {
+              identity_id: d.identity_id, visitor_token: d.visitor_token || null,
+              renewed: !!d.renewed, dismissed_count: Number(d.dismissed_count) || 0,
+              dismissal_version: Number(d.dismissal_version) || 0, server_time: d.server_time
+            };
+          });
+        });
+      },
+      export: function () {
+        return call('/signals/visitor/export', { method: 'POST', body: {} }).then(function (r) {
+          return done(r, function (d) {
+            return { transfer_code: d.transfer_code, expires_at: d.expires_at, server_time: d.server_time };
+          });
+        });
+      },
+      import: function (transferCode) {
+        return call('/signals/visitor/import', { method: 'POST', body: { transfer_code: transferCode } })
+          .then(function (r) {
+            return done(r, function (d) {
+              return {
+                identity_id: d.identity_id, visitor_token: d.visitor_token || null,
+                dismissed_count: Number(d.dismissed_count) || 0,
+                dismissal_version: Number(d.dismissal_version) || 0, server_time: d.server_time
+              };
+            });
+          });
+      },
+      dismiss: function (id) {
+        return call('/signals/visitor/dismiss', { method: 'POST', body: { id: id } }).then(function (r) {
+          return done(r, function (d) { return { server_time: d.server_time }; });
         });
       }
     };
@@ -415,15 +500,24 @@
     return publicApi;
   }
 
-  /* Public-only client for the visitor layer: same paths, no credential ever sent. */
+  /* Public client for the visitor page: the same paths, the Worker origin, and one
+     optional hook that supplies this browser's anonymous visitor token. The token is
+     attached to /signals/* only — never to an admin path — and the function is called
+     per request so a token that arrives mid-session (an import, say) is used at once. */
   /* Pages serves the app from minoodar.github.io, so a relative path would ask GitHub for
      /signals/* instead of the Worker. Same fallback order as void-letters-api.js: an explicit
      base (?local-api=1) wins, otherwise the deployed Worker origin. */
   var WORKER_BASE = 'https://void-galaxy-letters.minoodar.workers.dev';
-  function createForPage() {
+  // A stray value in storage must never become a header.
+  var VISITOR_TOKEN = /^[0-9a-f]{64}$/;
+  function createForPage(getVisitorToken) {
     var base = String(global.__VOID_API_BASE__ || WORKER_BASE).replace(/\/+$/, '');
     return create(function (path, options) {
       var init = { method: options.method || 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', mode: 'cors' };
+      var token = typeof getVisitorToken === 'function' ? String(getVisitorToken() || '') : '';
+      if (token && VISITOR_TOKEN.test(token) && path.indexOf('/signals') === 0 && path.indexOf('/admin/') !== 0) {
+        init.headers.Authorization = 'Visitor ' + token;
+      }
       if (options.body !== undefined) {
         init.headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(options.body);
@@ -441,6 +535,8 @@
   global.VoidSignalsApi = {
     create: create,
     forPage: createForPage,
+    VISITOR_TOKEN: VISITOR_TOKEN,
+    VISITOR_CODE: /^[0-9a-f]{32}$/,
     LIMITS: LIMITS,
     IMPORTANCES: IMPORTANCES,
     CATEGORIES: CATEGORIES,

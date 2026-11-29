@@ -32,7 +32,7 @@ function seed() {
   const t = now();
   return [
     {
-      id: 'bc30d9f543481df3cdde28de6a00b846', title: 'پیام تست', status: 'active',
+      id: 'bc30d9f543481df3cdde28de6a00b846', title: 'پیام تست', status: 'active', created_by: 'Reza',
       category: 'event', importance: 'important', state_version: 1,
       created_at: t - 3600, updated_at: t - 3600, published_at: t - 3600,
       scheduled_at: null, expires_at: null, profile_id: null,
@@ -41,14 +41,14 @@ function seed() {
         'https://minoodar.github.io/void/?follow=https%3A%2F%2Frss.com%2Fpodcasts%2Fdivan-khial%2F'
     },
     {
-      id: '7295d5b6b259591901a8ae9201cc6c6b', title: 'تست 2', status: 'active',
+      id: '7295d5b6b259591901a8ae9201cc6c6b', title: 'تست 2', status: 'active', created_by: 'Reza',
       category: 'general', importance: 'ambient', state_version: 1,
       created_at: t - 900, updated_at: t - 900, published_at: t - 900,
       scheduled_at: null, expires_at: null, profile_id: null, metadata: { lang: 'fa' },
       body: 'این یک پیام تست است'
     },
     {
-      id: '1111111111111111111111111111aaaa', title: 'Release notes', status: 'active',
+      id: '1111111111111111111111111111aaaa', title: 'Release notes', status: 'active', created_by: 'auto:golden_folder',
       category: 'release', importance: 'important', state_version: 3,
       created_at: t - 600, updated_at: t - 60, published_at: t - 60,
       scheduled_at: null, expires_at: t + 3600, profile_id: 'p-gold',
@@ -56,35 +56,35 @@ function seed() {
       body: 'Two lines here.\nSecond line with (parens) https://en.wikipedia.org/wiki/Void_(astronomy) and a tail.\n\n- bullet row'
     },
     {
-      id: '2222222222222222222222222222bbbb', title: 'Draft never shown', status: 'draft',
+      id: '2222222222222222222222222222bbbb', title: 'Draft never shown', status: 'draft', created_by: 'Reza',
       category: 'general', importance: 'ambient', state_version: 1,
       created_at: t - 30, updated_at: t - 30, published_at: null,
       scheduled_at: null, expires_at: null, profile_id: null, metadata: {},
       body: 'not public yet https://draft.example/'
     },
     {
-      id: '3333333333333333333333333333cccc', title: 'Hidden note', status: 'hidden',
+      id: '3333333333333333333333333333cccc', title: 'Hidden note', status: 'hidden', created_by: 'Reza',
       category: 'general', importance: 'ambient', state_version: 2,
       created_at: t - 700, updated_at: t - 200, published_at: t - 700,
       scheduled_at: null, expires_at: null, profile_id: null, metadata: {},
       body: 'hidden https://hidden.example/'
     },
     {
-      id: '4444444444444444444444444444dddd', title: 'Revoked notice', status: 'revoked',
+      id: '4444444444444444444444444444dddd', title: 'Revoked notice', status: 'revoked', created_by: 'auto:golden_folder',
       category: 'maintenance', importance: 'important', state_version: 4,
       created_at: t - 800, updated_at: t - 400, published_at: t - 800,
       scheduled_at: null, expires_at: null, profile_id: null, metadata: {},
       body: 'revoked https://revoked.example/'
     },
     {
-      id: '5555555555555555555555555555eeee', title: 'Already expired', status: 'active',
+      id: '5555555555555555555555555555eeee', title: 'Already expired', status: 'active', created_by: 'Reza',
       category: 'general', importance: 'ambient', state_version: 2,
       created_at: t - 5000, updated_at: t - 100, published_at: t - 5000,
       scheduled_at: null, expires_at: t - 60, profile_id: null, metadata: {},
       body: 'gone https://expired.example/'
     },
     {
-      id: '6666666666666666666666666666ffff', title: 'Scheduled ahead', status: 'scheduled',
+      id: '6666666666666666666666666666ffff', title: 'Scheduled ahead', status: 'scheduled', created_by: 'Reza',
       category: 'event', importance: 'ambient', state_version: 1,
       created_at: t - 10, updated_at: t - 10, published_at: null,
       scheduled_at: t + 3600, expires_at: null, profile_id: null, metadata: {},
@@ -115,6 +115,156 @@ const profiles = {
 };
 let assignments = { global: 'p-gold', byCategory: { release: 'p-ice' }, byImportance: {} };
 
+/* ---------------- visitor identity (mock) ----------------
+ * The Worker stores only keyed hashes; a mock that hashed would be a mock that
+ * proves nothing about storage, so here the token is the map key and the difference
+ * is written down rather than hidden. The behaviour that matters for the page — one
+ * identity per device, dismissals attached to the identity and to nobody else, a
+ * ticket that works once — is reproduced exactly, including the caps. */
+const AUTOMATIC = new Set(['auto:golden_folder', 'auto:podcast']);
+const TRANSFER_TTL = 600;
+const TRANSFER_MAX_LIVE = 3;
+const TRANSFER_MAX_WINDOW = 6;
+const ISSUE_MAX_WINDOW = 20;
+let visitors = {};   // identity_id -> { created_at, last_seen_at, dismissed: {} }
+let credentials = {}; // token -> identity_id
+let transfers = {};   // code -> { identity_id, created_at, expires_at, used_at }
+
+function hex(len) {
+  let s = '';
+  while (s.length < len) s += Math.random().toString(16).slice(2);
+  return s.slice(0, len);
+}
+function visitorOf(req) {
+  const m = /^Visitor\s+([0-9a-f]{64})\s*$/i.exec(String(req.headers.authorization || ''));
+  if (!m) return null;
+  const identity = credentials[m[1].toLowerCase()];
+  return identity ? { token: m[1].toLowerCase(), identity_id: identity } : null;
+}
+function dismissedFor(req) {
+  const v = visitorOf(req);
+  return v && visitors[v.identity_id] ? visitors[v.identity_id].dismissed : {};
+}
+function ipOf(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'peer').split(',')[0].trim();
+}
+function visitorLens(req) {
+  const v = visitorOf(req);
+  if (!v || !visitors[v.identity_id]) return undefined;
+  const dismissed = visitors[v.identity_id].dismissed;
+  const times = Object.keys(dismissed).map((k) => dismissed[k]);
+  return {
+    identity_id: v.identity_id,
+    dismissed_count: times.length,
+    dismissal_version: times.length ? Math.max.apply(null, times) : 0
+  };
+}
+
+const VISITOR_DISMISS_MAX = 200;
+
+function identityOf(req) {
+  const v = visitorOf(req);
+  return v && visitors[v.identity_id] ? v.identity_id : null;
+}
+function lensOf(identityId) {
+  const dismissed = visitors[identityId].dismissed;
+  const ids = Object.keys(dismissed);
+  return {
+    dismissed_count: ids.length,
+    dismissal_version: ids.length ? Math.max.apply(null, ids.map((k) => dismissed[k])) : 0
+  };
+}
+function issueCount(ip) {
+  return Object.keys(visitors).filter((id) => visitors[id].issuer === ip && now() - visitors[id].created_at < 3600).length;
+}
+function liveTickets(identityId) {
+  return Object.keys(transfers).filter((c) => transfers[c].identity_id === identityId && !transfers[c].used_at && transfers[c].expires_at > now());
+}
+function recentTickets(identityId) {
+  return Object.keys(transfers).filter((c) => transfers[c].identity_id === identityId && now() - transfers[c].created_at < 3600).length;
+}
+
+/* The four write routes, shaped exactly like the Worker's answers so the page is
+   tested against the contract it will meet in production, not against a friendlier
+   invention. Caps are reproduced for the paths the browser can actually reach. */
+function visitorIssue(req, res) {
+  const identityId = identityOf(req);
+  if (identityId) {
+    visitors[identityId].last_seen_at = now();
+    return json(res, 200, Object.assign({ ok: true, renewed: true, identity_id: identityId },
+      lensOf(identityId), { server_time: now() }));
+  }
+  const ip = ipOf(req);
+  if (issueCount(ip) >= ISSUE_MAX_WINDOW) {
+    return json(res, 429, { ok: false, error: 'too_many_identities', retry_after: 3600 });
+  }
+  const token = hex(64);
+  const fresh = hex(32);
+  visitors[fresh] = { created_at: now(), last_seen_at: now(), issuer: ip, dismissed: {} };
+  credentials[token] = fresh;
+  writes.push({ kind: 'issue', identity_id: fresh, ip: ip });
+  return json(res, 201, {
+    ok: true, renewed: false, identity_id: fresh, visitor_token: token,
+    dismissed_count: 0, dismissal_version: 0, server_time: now()
+  });
+}
+
+function visitorExport(req, res) {
+  const identityId = identityOf(req);
+  if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
+  if (liveTickets(identityId).length >= TRANSFER_MAX_LIVE || recentTickets(identityId) >= TRANSFER_MAX_WINDOW) {
+    return json(res, 429, { ok: false, error: 'transfer_limit', retry_after: 3600 });
+  }
+  const code = hex(32);
+  transfers[code] = { identity_id: identityId, created_at: now(), expires_at: now() + TRANSFER_TTL, used_at: null };
+  writes.push({ kind: 'export', identity_id: identityId, code: code });
+  return json(res, 201, { ok: true, transfer_code: code, expires_at: transfers[code].expires_at, server_time: now() });
+}
+
+async function visitorImport(req, res) {
+  const body = await readBody(req);
+  const code = body && typeof body.transfer_code === 'string' ? body.transfer_code.trim().toLowerCase() : '';
+  const ticket = /^[0-9a-f]{32}$/.test(code) ? transfers[code] : null;
+  /* Unknown, spent and expired all answer the same way, exactly as the Worker does:
+     an export must not become a way to ask whether somebody else has scanned it. */
+  if (!ticket || ticket.used_at || ticket.expires_at <= now()) {
+    return json(res, 400, { ok: false, error: 'invalid_transfer' });
+  }
+  ticket.used_at = now();
+  const presenter = visitorOf(req);
+  const identityId = ticket.identity_id;
+  if (!visitors[identityId]) visitors[identityId] = { created_at: now(), last_seen_at: now(), issuer: 'imported', dismissed: {} };
+  visitors[identityId].last_seen_at = now();
+  let token = null;
+  if (presenter) {
+    credentials[presenter.token] = identityId;
+  } else {
+    token = hex(64);
+    credentials[token] = identityId;
+  }
+  writes.push({ kind: 'import', identity_id: identityId, presenter: !!presenter });
+  return json(res, 200, Object.assign({ ok: true, identity_id: identityId, visitor_token: token },
+    lensOf(identityId), { server_time: now() }));
+}
+
+async function visitorDismiss(req, res) {
+  const identityId = identityOf(req);
+  if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
+  const body = await readBody(req);
+  const id = body && typeof body.id === 'string' ? body.id.trim().toLowerCase() : '';
+  if (!/^[0-9a-f]{32}$/.test(id)) return json(res, 400, { ok: false, error: 'invalid_id' });
+  const row = rows.find((r) => r.id === id);
+  const dismissed = visitors[identityId].dismissed;
+  /* Same gate as the Worker: only a row this identity could have been served, and
+     only an automatic author, leaves a record. The answer never says which. */
+  if (row && eligible(row) && AUTOMATIC.has(row.created_by || '') &&
+      !(id in dismissed) && Object.keys(dismissed).length < VISITOR_DISMISS_MAX) {
+    dismissed[id] = now();
+    writes.push({ kind: 'dismiss', identity_id: identityId, id: id });
+  }
+  return json(res, 202, { ok: true, server_time: now() });
+}
+
 function eligible(row) {
   if (row.expires_at !== null && row.expires_at <= now()) return false;
   if (row.status === 'active') return true;
@@ -125,6 +275,7 @@ function publicRow(row) {
   return {
     id: row.id, title: row.title, body: row.body, category: row.category,
     importance: row.importance, type: row.importance,
+    automatic: AUTOMATIC.has(row.created_by || ''),
     published_at: row.published_at, expires_at: row.expires_at,
     profile_id: row.profile_id, metadata: row.metadata || {}
   };
@@ -137,7 +288,7 @@ function adminRow(row) {
     eligible: eligible(row), next_transition: row.status === 'active' ? ['hide', 'revoke'] : []
   });
 }
-const feed = () => rows.filter(eligible)
+const feed = (dismissed) => rows.filter((row) => eligible(row) && !(dismissed && dismissed[row.id]))
   .sort((a, b) => (b.published_at || 0) - (a.published_at || 0))
   .map(publicRow);
 
@@ -235,9 +386,9 @@ async function handleAdmin(req, res, path) {
     if (typeof b.title !== 'string' || !b.title.trim()) {
       return json(res, 400, { ok: false, error: 'title_required' });
     }
-    if (/[<>]/.test(b.title) || /[<>]/.test(String(b.body || ''))) {
-      return json(res, 400, { ok: false, error: 'markup_prohibited' });
-    }
+    /* No markup rule here: the Worker stopped refusing angle brackets because
+       every renderer writes signal text with textContent, and this fixture has
+       to answer the way the Worker does, not the way it used to. */
     row.title = b.title;
     row.body = String(b.body || '');
     row.state_version++;
@@ -286,42 +437,119 @@ async function handlePublic(req, res, path, query) {
     return res.end('this is not json {{{');
   }
   if (failMode === 'empty') return json(res, 200, { ok: true, version, messages: [], profiles: {}, assignments: {} });
-  if (path === '/signals/version') return json(res, 200, { ok: true, version, server_time: now() });
+  const dismissed = dismissedFor(req);
+  if (req.method === 'POST') {
+    if (path === '/signals/visitor') return visitorIssue(req, res);
+    if (path === '/signals/visitor/export') return visitorExport(req, res);
+    if (path === '/signals/visitor/import') return visitorImport(req, res);
+    if (path === '/signals/visitor/dismiss') return visitorDismiss(req, res);
+    /* Mirrors the Worker: a read-only resource dislikes the verb, an unknown path is
+       simply not there. PUT/DELETE/PATCH fall through to 405 below. */
+    if (path === '/signals' || path === '/signals/version' || path === '/signals/messages' ||
+        path.indexOf('/signals/messages/') === 0 || path === '/signals/profile' || path === '/signals/state') {
+      return json(res, 405, { ok: false, error: 'method_not_allowed' });
+    }
+    return json(res, 404, { ok: false, error: 'not_found', path });
+  }
+  if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'method_not_allowed' });
+  if (path === '/signals/version') {
+    const body = { ok: true, version, server_time: now() };
+    const lens = visitorLens(req);
+    if (lens) body.visitor = lens;
+    return json(res, 200, body);
+  }
+  if (path === '/signals/visitor') {
+    const identityId = identityOf(req);
+    if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
+    const ids = Object.keys(visitors[identityId].dismissed);
+    return json(res, 200, Object.assign({
+      ok: true, identity_id: identityId,
+      dismissed_signal_ids: ids.sort((a, b) => visitors[identityId].dismissed[b] - visitors[identityId].dismissed[a] || (a < b ? -1 : 1)),
+      server_time: now()
+    }, lensOf(identityId)));
+  }
   if (path === '/signals/messages') {
     const limit = Math.min(60, Math.max(1, Number(query.get('limit')) || 60));
-    return json(res, 200, { ok: true, version, server_time: now(), messages: feed().slice(0, limit) });
+    return json(res, 200, { ok: true, version, server_time: now(), messages: feed(dismissed).slice(0, limit) });
   }
   if (path === '/signals/state') {
-    return json(res, 200, {
-      ok: true, version, server_time: now(), messages: feed(), profiles, assignments
-    });
+    const body = { ok: true, version, server_time: now(), messages: feed(dismissed), profiles, assignments };
+    const lens = visitorLens(req);
+    if (lens) body.visitor = lens;
+    return json(res, 200, body);
   }
   const one = /^\/signals\/messages\/([0-9a-f]{32})$/.exec(path);
   if (one) {
     const row = rows.find((r) => r.id === one[1]);
-    if (!row || !eligible(row)) {
-      /* Uniform refusal: an ineligible row and a missing row are indistinguishable. */
+    /* Uniform refusal: an ineligible row, a row this visitor already closed, and a
+       missing row are indistinguishable. */
+    if (!row || !eligible(row) || dismissed[row.id]) {
       return json(res, 404, { ok: false, error: 'message_not_available' });
     }
     return json(res, 200, { ok: true, message: publicRow(row) });
   }
   const asset = /^\/signals\/profile$/.exec(path);
-  if (asset) return json(res, 200, { ok: true, version, profiles, assignments });
+  if (asset) {
+    const body = { ok: true, version, profiles, assignments };
+    const lens = visitorLens(req);
+    if (lens) body.visitor = lens;
+    return json(res, 200, body);
+  }
   return json(res, 404, { ok: false, error: 'not_found', path });
 }
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT);
   const path = decodeURIComponent(url.pathname);
-  server.log.push({ method: req.method, path });
+  /* The target and the Referer are recorded verbatim, the credential only as a
+     yes-or-no: a fixture that logs a bearer secret would be the same mistake the
+     Worker is being checked for not making. */
+  if (server.log.length < 5000) {
+    server.log.push({
+      method: req.method, path,
+      target: String(req.url || ''),
+      search: url.search,
+      referer: String(req.headers.referer || ''),
+      authorization: !!req.headers.authorization
+    });
+  }
   if (path === '/__writes') return json(res, 200, { writes });
   if (path === '/__requests') return json(res, 200, { log: server.log });
+  if (path === '/__visitors') {
+    return json(res, 200, {
+      identities: Object.keys(visitors).length,
+      credentials: Object.keys(credentials).length,
+      transfers: Object.keys(transfers).map((c) => ({
+        code: c, identity_id: transfers[c].identity_id, used_at: transfers[c].used_at, expires_at: transfers[c].expires_at
+      })),
+      dismissed: Object.keys(visitors).reduce((acc, id) => {
+        acc[id] = visitors[id].dismissed;
+        return acc;
+      }, {})
+    });
+  }
+  if (req.method === 'OPTIONS') {
+    /* The page sends Authorization and a JSON body, so a cross-origin probe would
+       preflight. Same answer as the Worker, so a suite pointed at another origin
+       cannot fail on plumbing instead of behaviour. */
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Max-Age': '600',
+      'Cache-Control': 'no-store'
+    });
+    return res.end();
+  }
   if (path === '/__reset') {
     rows = seed();
     version = 4;
     writes = [];
     server.log = [];
     failMode = 'off';
+    visitors = {};
+    credentials = {};
+    transfers = {};
     return json(res, 200, { ok: true });
   }
   if (path === '/__fail') {

@@ -6,11 +6,18 @@
    where its plain-text URLs become real, safe anchors.
 
    Boundaries this file keeps:
-   - Read-only: /signals/* only. No credential, no admin path, no ADMIN_SECRET.
+   - /signals/* only. No admin path, no ADMIN_SECRET, no Bearer credential: the one
+     credential that ever leaves this page is this browser's own anonymous visitor
+     token, sent to the Worker origin as `Authorization: Visitor …` and nowhere else.
    - Signal text is data, never markup. Nothing here assigns innerHTML, so a
      body cannot inject an element even if the server-side guard is bypassed.
+     The transfer QR is built element by element from our own module grid.
    - Eligibility is the Worker's decision: what the feed returns is shown, what
-     it stops returning is removed.
+     it stops returning is removed. This file never decides who sees a message;
+     dismissal is a request, and the answer that lasts is the server's.
+   - The token is a bearer credential. It is stored in localStorage because a
+     dismissal has to survive a reload, it is never read back into a URL, a log, a
+     console call or a message body, and it is only ever produced by the Worker.
    - Star appearance comes from the assigned star profile, so the owner tunes
      it in the admin studio instead of in this file.
    ====================================================================== */
@@ -23,6 +30,12 @@
   var LAYER_ID = 'void-signals-layer';
   var READ_KEY = 'voidSignals.read.v1';
   var READ_CAP = 240;
+  /* The token outlives the tab on purpose: a dismissal the owner promised survives a
+     reload, and sessionStorage does not. One key, one value, and `?signals=0` is the
+     visitor's own opt-out of all of it. */
+  var TOKEN_KEY = 'voidSignals.visitor.v1';
+  var VISITOR_TOKEN_REGEX = /^[0-9a-f]{64}$/;
+  var VISITOR_CODE_REGEX = /^[0-9a-f]{32}$/;
   /* Cheap and enough: /signals/version is a one-row read, and only a change
      makes the feed get fetched again. Nothing polls while the tab is hidden. */
   var POLL_MS = 90000;
@@ -44,9 +57,12 @@
      Prose punctuation is peeled off afterwards by stripTail. */
   var URL_SCAN = /(https?:\/\/[^\s<>"'`]+)/gi;
 
+  /* 'Music' and 'Podcast' are the labels of the automatic publication events;
+     the two sources share this renderer and differ only by category. */
   var CATEGORY_LABEL = {
     general: 'Signal', release: 'Release', event: 'Event',
-    milestone: 'Milestone', maintenance: 'Maintenance'
+    milestone: 'Milestone', maintenance: 'Maintenance',
+    music: 'Music', podcast: 'Podcast'
   };
 
   var COLOR_RIMS = {
@@ -107,6 +123,574 @@
     } catch (e) {
       return null; /* private mode: the layer works, read marks just reset */
     }
+  }
+
+  /* ---------------- the visitor's own anonymous identity ---------------- */
+
+  function lsGet() {
+    try {
+      return global.localStorage;
+    } catch (e) {
+      /* Blocked storage is not an error worth making: the layer renders, the stars
+         behave as they did before, and only cross-reload dismissal is unavailable. */
+      return null;
+    }
+  }
+
+  function visitorToken() {
+    var raw = state.token;
+    return raw && VISITOR_TOKEN_REGEX.test(raw) ? raw : '';
+  }
+
+  /* One rule for every writer, because a half-written token is worse than none: it
+     would be sent as a credential the Worker cannot resolve, and every read would look
+     like it belonged to nobody. */
+  function rememberVisitor(token, identityId) {
+    var clean = typeof token === 'string' ? token.trim().toLowerCase() : '';
+    if (!VISITOR_TOKEN_REGEX.test(clean)) return false;
+    state.token = clean;
+    var s = lsGet();
+    if (s) {
+      try {
+        s.setItem(TOKEN_KEY, clean);
+      } catch (e) { /* quota or private mode: this page keeps working from memory */ }
+    }
+    if (typeof identityId === 'string' && VISITOR_CODE_REGEX.test(identityId)) state.identityId = identityId;
+    return true;
+  }
+
+  function forgetVisitor() {
+    state.token = '';
+    state.identityId = '';
+    var s = lsGet();
+    if (s) {
+      try {
+        s.removeItem(TOKEN_KEY);
+      } catch (e) { /* nothing left to clear */ }
+    }
+  }
+
+  function restoreVisitor() {
+    var s = lsGet(), raw;
+    if (!s) return '';
+    try {
+      raw = s.getItem(TOKEN_KEY);
+    } catch (e) {
+      return '';
+    }
+    if (typeof raw === 'string' && VISITOR_TOKEN_REGEX.test(raw.trim().toLowerCase())) state.token = raw.trim().toLowerCase();
+    return state.token;
+  }
+
+  /* The address a scan opens: this page, with the one-time ticket in the fragment.
+     A fragment is the only place an address can put something secret without sending
+     it anywhere — GitHub's request log, a CDN, a proxy and every Referer header
+     never see it — and a camera can open it directly. The permanent visitor token is
+     never part of any address, link or message: only the single-use ticket is, and
+     the reader below takes it out of the address bar before anything else runs. */
+  function transferUrl(code) {
+    var url;
+    code = String(code || '').trim().toLowerCase();
+    if (!VISITOR_CODE_REGEX.test(code)) return '';
+    try {
+      url = new global.URL(String(global.location.href));
+    } catch (e) {
+      return '';
+    }
+    url.search = '';
+    url.hash = '';
+    return url.href + '#visitor=' + code;
+  }
+
+  /* One key in a `a=1&b=2` list, taken out and put back without the rest changing.
+     Hand-rolled rather than URLSearchParams because the ticket is lowercase hex and
+     needs no decoding, and because this file has to behave the same in every harness
+     that loads it. An empty `visitor` with no value is still removed. */
+  function takeKey(source, key) {
+    var parts = String(source || '').split('&'), out = '', i, pair;
+    for (i = parts.length - 1; i >= 0; i--) {
+      pair = parts[i];
+      if (pair === key) { parts.splice(i, 1); }
+      else if (pair.indexOf(key + '=') === 0) {
+        out = pair.slice(key.length + 1);
+        parts.splice(i, 1);
+      }
+    }
+    return { value: out.trim().toLowerCase(), rest: parts.join('&') };
+  }
+
+  /* A ticket in the address — fragment or query — is a credential somebody scanned,
+     typed or pasted, so it is taken out of the history entry immediately and spent
+     right after: a reload, a bookmark or a screenshot of the address bar cannot
+     replay it. The query form is read as well as the fragment so that an address
+     from an earlier build still lands, but nothing this page writes uses it. */
+  function takeVisitorParam() {
+    var url, rawHash, rawSearch, inHash, inSearch, code, prior;
+    try {
+      url = new global.URL(String(global.location.href));
+    } catch (e) {
+      return '';
+    }
+    rawHash = String(url.hash || '').replace(/^#/, '');
+    rawSearch = String(url.search || '').replace(/^\?/, '');
+    inHash = takeKey(rawHash, 'visitor');
+    inSearch = takeKey(rawSearch, 'visitor');
+    if (inHash.rest !== rawHash) url.hash = inHash.rest ? '#' + inHash.rest : '';
+    if (inSearch.rest !== rawSearch) url.search = inSearch.rest;
+    if (inHash.rest === rawHash && inSearch.rest === rawSearch) return '';
+    /* Both forms are removed even when only one of them was spent, because leaving
+       `visitor=` anywhere in the address tells a later reader that this page takes
+       credentials there. */
+    try {
+      prior = global.history.state;
+    } catch (e) {
+      prior = null;
+    }
+    try {
+      /* Anything the page itself had put in the history entry is handed back
+         untouched, so rewriting the address cannot reset another script's state. */
+      global.history.replaceState(prior === undefined ? {} : prior, doc.title || '',
+        url.pathname + url.search + url.hash);
+    } catch (e) { /* a sandboxed history: the value is not spent either way */ }
+    /* The fragment is the form a scan carries, so it answers first; a code in the
+       query is read as well so an address from an earlier build still lands. */
+    code = VISITOR_CODE_REGEX.test(inHash.value) ? inHash.value : inSearch.value;
+    return VISITOR_CODE_REGEX.test(code) ? code : '';
+  }
+
+  /* The import is the whole of what a scanned code does. It is deliberately not
+     automatic on a plain page load: nothing moves an identity without a code. */
+  function importVisitor(code, refresh) {
+    var client = apiClient();
+    code = String(code || '').trim().toLowerCase();
+    if (!client || !VISITOR_CODE_REGEX.test(code)) {
+      return Promise.resolve({ ok: false, code: 'invalid_transfer' });
+    }
+    state.imports++;
+    return client.visitor.import(code).then(function (r) {
+      state.lastImport = r.status;
+      if (!r.ok) {
+        noteError(r.code);
+        return r;
+      }
+      if (r.data.visitor_token) rememberVisitor(r.data.visitor_token, r.data.identity_id);
+      if (r.data.identity_id) state.identityId = r.data.identity_id;
+      /* Re-read rather than patch the sky locally: the server has just moved this
+         device onto another identity, and what that identity has dismissed is its
+         answer, not ours. From start() the caller reads the feed itself, so the
+         first paint happens once. */
+      if (refresh === false) return r;
+      return loadFeed(true).then(function () { return r; });
+    }, function (e) {
+      noteError(e && e.message ? e.message : e);
+      return { ok: false, code: 'network' };
+    });
+  }
+
+  /* ---------------- what the device that scanned does ---------------- */
+
+  /* Scanning is the visitor's own action, so a device that holds no identity of its
+     own finishes the link without asking twice. A device that already has one is
+     asked first, because pointing this browser's credential at another visitor's
+     history replaces something the visitor never agreed to lose: an existing
+     identity is never overwritten quietly. */
+  function receiveTransfer(code, beforeFirstPaint) {
+    var was;
+    code = String(code || '').trim().toLowerCase();
+    if (!VISITOR_CODE_REGEX.test(code)) return Promise.resolve({ ok: false, code: 'invalid_transfer' });
+    if (visitorToken()) return askTransferConsent(code);
+    was = state.identityId;
+    return importVisitor(code, beforeFirstPaint === true ? false : true).then(function (r) {
+      showTransferResult(r, was);
+      return r;
+    });
+  }
+
+  function askTransferConsent(code) {
+    return new Promise(function (resolve) {
+      showNotice(function () {
+        return buildNotice('vs-import--ask', 'This device already has its own Void', [
+          'Scanning connects it to the other device instead. The messages you closed there stay closed here, and the list this device had been building stops being used.',
+          'Nothing on the other device changes, and no other visitor sees anything.'
+        ], false, [
+          { label: 'Keep this device', value: false },
+          { label: 'Use the other device', value: true, primary: true }
+        ], function (accepted) {
+          var was = state.identityId;
+          closeNotice();
+          if (!accepted) {
+            state.declines++;
+            resolve({ ok: false, code: 'declined' });
+            return;
+          }
+          importVisitor(code, true).then(function (r) {
+            showTransferResult(r, was);
+            resolve(r);
+          });
+        });
+      }, 'ask');
+    });
+  }
+
+  /* One small surface, built element by element like everything else here, so that
+     what a transfer did is said in words instead of left in a console. Escape, the
+     backdrop and the buttons all answer; `dflt` is the safe one. */
+  function buildNotice(cls, heading, lines, dflt, buttons, onPick) {
+    var dlg = el('dialog', 'vs-import ' + cls), head, title, body, foot, btn, i;
+    dlg.setAttribute('aria-labelledby', 'vs-import-title');
+    head = el('div', 'vs-import__head');
+    title = el('h2', 'vs-import__title');
+    title.id = 'vs-import-title';
+    title.textContent = heading;
+    body = el('div', 'vs-import__body');
+    foot = el('div', 'vs-import__foot');
+    for (i = 0; i < lines.length; i++) {
+      var p = el('p', 'vs-import__line');
+      p.textContent = lines[i];
+      body.appendChild(p);
+    }
+    for (i = 0; i < buttons.length; i++) {
+      btn = el('button', 'vs-import__button' + (buttons[i].primary ? ' vs-import__button--primary' : ''));
+      btn.type = 'button';
+      btn.textContent = buttons[i].label;
+      bindNotice(btn, buttons[i].value, onPick);
+      foot.appendChild(btn);
+    }
+    head.appendChild(title);
+    dlg.appendChild(head);
+    dlg.appendChild(body);
+    dlg.appendChild(foot);
+    on(dlg, 'cancel', function (ev) { ev.preventDefault(); onPick(dflt); }, state.noticeListeners);
+    on(dlg, 'click', function (ev) { if (ev.target === dlg) onPick(dflt); }, state.noticeListeners);
+    on(global, 'keydown', function (ev) {
+      if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      onPick(dflt);
+    }, state.noticeListeners, true);
+    return dlg;
+  }
+
+  /* Separate so the value is captured per button instead of read off a loop variable
+     that has already moved on by the time anybody clicks. */
+  function bindNotice(btn, value, onPick) {
+    on(btn, 'click', function () { onPick(value); }, state.noticeListeners);
+  }
+
+  /* The builder is called after the previous surface is gone, and not before: a
+     dialog built first would have its listeners cleared by the teardown of the one
+     it replaces, and every button on it would then do nothing. */
+  function showNotice(build, kind) {
+    var host, dlg, focus;
+    closeNotice();
+    dlg = build();
+    ensureMount();
+    host = (state.host && state.host.parentNode) || doc.body;
+    state.notice = { dialog: dlg, kind: kind };
+    state.notices++;
+    host.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') {
+      try { dlg.showModal(); } catch (e) { dlg.setAttribute('open', ''); }
+    } else {
+      dlg.setAttribute('open', '');
+    }
+    focus = dlg.querySelector('.vs-import__button--primary') || dlg.querySelector('.vs-import__button');
+    if (focus && focus.focus) focus.focus();
+    return true;
+  }
+
+  function closeNotice() {
+    var dlg = state.notice && state.notice.dialog;
+    state.notice = null;
+    clearBucket(state.noticeListeners);
+    if (dlg && dlg.parentNode) dlg.parentNode.removeChild(dlg);
+    return !!dlg;
+  }
+
+  /* The outcome in the visitor's own words. Every refusal of a ticket is the same
+     sentence, on purpose: a code that is unknown, already spent or expired must not
+     report which of those it is, or exporting becomes a way to ask whether somebody
+     else has scanned it yet. */
+  function showTransferResult(r, wasIdentityId) {
+    var data, count, heading, lines;
+    r = r || {};
+    data = r.data || {};
+    count = num(data.dismissed_count, 0);
+    if (r.ok) {
+      heading = wasIdentityId && data.identity_id === wasIdentityId ? 'Already connected' : 'Linked';
+      lines = [
+        heading === 'Already connected'
+          ? 'This is the device the code came from, so there was nothing to carry. Your messages stay as they are.'
+          : count === 1
+            ? 'One message you had already closed stays closed here too.'
+            : count > 1
+              ? 'The ' + count + ' messages you had already closed stay closed here too.'
+              : 'Nothing had been closed on the other device yet, so there was nothing to carry over.'
+      ];
+      lines.push('This device now keeps its own anonymous record. No account, no name and no location is involved.');
+    } else if (r.code === 'invalid_transfer') {
+      heading = 'That code did not work';
+      lines = ['A transfer code works once and stops working after a few minutes. Ask the other device for a fresh one and scan it again.'];
+    } else if (r.code === 'too_many_identities') {
+      heading = 'Not right now';
+      lines = ['Too many devices have asked for identities from this network in the last hour. Try again later, or use this device’s own connection.'];
+    } else {
+      heading = 'Void could not reach the network';
+      lines = ['Nothing was linked and nothing was changed. Try again in a moment.'];
+    }
+    showNotice(function () {
+      return buildNotice('vs-import--result', heading, lines, true,
+        [{ label: 'Done', value: true, primary: true }], closeNotice);
+    }, 'result');
+    return heading;
+  }
+
+  /* Ask the Worker for an identity only when this page has none. A token that exists
+     is never re-sent to /signals/visitor: presenting it would be a renew, and a renew
+     is worth nothing here. */
+  function ensureIdentity() {
+    var client = apiClient();
+    if (!client) return Promise.resolve(false);
+    if (visitorToken()) {
+      state.identityState = 'held';
+      return Promise.resolve(true);
+    }
+    if (!lsGet()) {
+      state.identityState = 'no-storage';
+      return Promise.resolve(false);
+    }
+    if (state.identityPending) return state.identityPending;
+    state.identityPending = client.visitor.issue().then(function (r) {
+      state.identityPending = null;
+      if (!r.ok) {
+        /* No identity is not a broken sky: the feed simply belongs to nobody, which is
+           exactly what it did before this feature existed. */
+        state.identityState = 'unavailable';
+        noteError(r.code);
+        return false;
+      }
+      state.identityState = r.data.renewed ? 'renewed' : 'minted';
+      if (r.data.visitor_token) rememberVisitor(r.data.visitor_token, r.data.identity_id);
+      if (r.data.identity_id) state.identityId = r.data.identity_id;
+      return true;
+    }, function (e) {
+      state.identityPending = null;
+      state.identityState = 'unavailable';
+      noteError(e && e.message ? e.message : e);
+      return false;
+    });
+    return state.identityPending;
+  }
+
+  /* Clicking an automatic signal is the dismissal. The star goes at once because a
+     visitor who just closed a message should not be shown it twice in one visit, and
+     the record that matters is the Worker's: if the write never lands, the next
+     server-side read still lists it, and the reload is the honest retry. */
+  function dismissSignal(id) {
+    var client = apiClient();
+    id = String(id || '');
+    if (!id) return Promise.resolve(false);
+    hideLocally(id);
+    syncStars();
+    if (!client || !visitorToken()) return Promise.resolve(false);
+    state.dismissals++;
+    return client.visitor.dismiss(id).then(function (r) {
+      if (!r.ok) {
+        /* A visitor with no identity gets one and one retry, so a first click on a
+           brand-new browser is not silently lost. */
+        if (r.status === 401 && !state.dismissalRetried) {
+          state.dismissalRetried = true;
+          return ensureIdentity().then(function (got) {
+            return got ? client.visitor.dismiss(id).then(function () { return true; }, function () { return false; }) : false;
+          });
+        }
+        noteError(r.code);
+        return false;
+      }
+      return true;
+    }, function (e) {
+      noteError(e && e.message ? e.message : e);
+      return false;
+    });
+  }
+
+  /* This visit only: the server is the durable answer, so nothing here is written to
+     storage and nothing here can resurrect a message the Worker has stopped sending. */
+  function hideLocally(id) {
+    if (!Object.prototype.hasOwnProperty.call(state.dismissedThisVisit, id)) {
+      state.dismissedThisVisit[id] = true;
+    }
+  }
+
+  function hiddenThisVisit(id) {
+    /* hasOwnProperty rather than a truthy read: an id that happens to name something
+       on Object.prototype must not come back as "already dismissed". */
+    return Object.prototype.hasOwnProperty.call(state.dismissedThisVisit, String(id));
+  }
+
+  /* ---------------- the transfer surface ---------------- */
+
+  /* The vendored encoder (void-qr.js, already on the page for the Support panel) gives
+     a module grid; the grid becomes one <path> built element by element, so no string
+     of markup is ever assigned and nothing the Worker said can reach the DOM. */
+  function qrModules(text) {
+    if (typeof global.qrcode !== 'function') return null;
+    var q, size, row, col, modules = [];
+    try {
+      q = global.qrcode(0, 'M');
+      q.addData(text);
+      q.make();
+      size = q.getModuleCount();
+    } catch (e) {
+      return null;
+    }
+    if (!size || size > 60) return null;
+    for (row = 0; row < size; row++) {
+      modules.push([]);
+      for (col = 0; col < size; col++) modules[row].push(!!q.isDark(row, col));
+    }
+    return modules;
+  }
+
+  function qrElement(modules) {
+    var NS = 'http://www.w3.org/2000/svg', size = modules.length;
+    var svg = doc.createElementNS(NS, 'svg'), d = '', r, c, runs, x;
+    svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Void address to scan');
+    for (r = 0; r < size; r++) {
+      c = 0;
+      while (c < size) {
+        if (!modules[r][c]) { c++; continue; }
+        runs = 1;
+        while (c + runs < size && modules[r][c + runs]) runs++;
+        x = c;
+        d += 'M' + x + ' ' + r + 'h' + runs + 'v1h-' + runs + 'z';
+        c += runs;
+      }
+    }
+    var path = doc.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /* An explicit action, one code at a time, shown once and closable. What leaves this
+     surface is an address whose only secret is the single-use ticket in its fragment:
+     no link on the page carries it, no request sends it, and both the picture and the
+     text are gone when the surface closes. */
+  function buildTransfer(code, expiresAt) {
+    var dlg = el('dialog', 'vs-transfer');
+    var head = el('div', 'vs-transfer__head');
+    var title = el('h2', 'vs-transfer__title');
+    var close = el('button', 'vs-transfer__close');
+    var body = el('div', 'vs-transfer__body');
+    var note = el('p', 'vs-transfer__note');
+    var frame = el('div', 'vs-transfer__qr');
+    var text = el('code', 'vs-transfer__code');
+    var foot = el('div', 'vs-transfer__foot');
+    var again = el('button', 'vs-transfer__again');
+    var address = transferUrl(code);
+    var payload = address || code;
+    dlg.setAttribute('aria-labelledby', 'vs-transfer-title');
+    title.id = 'vs-transfer-title';
+    title.textContent = 'Use your Void on another device';
+    close.type = 'button';
+    close.textContent = 'Close';
+    close.setAttribute('aria-label', 'Close the transfer code');
+    note.textContent = 'Scan this with the other device and it opens Void there and finishes the link on its own. ' +
+      'The code works once and stops working in a few minutes. Copy the address below if you cannot scan it. ' +
+      'Nothing about you is transferred except which messages you have already closed.';
+    text.textContent = payload;
+    text.setAttribute('spellcheck', 'false');
+    again.type = 'button';
+    again.textContent = 'Give me another code';
+    var modules = qrModules(payload);
+    if (modules) frame.appendChild(qrElement(modules));
+    else {
+      /* No encoder on this page: the code under it is still a complete answer, so the
+         surface degrades to copy-and-paste instead of failing. */
+      frame.textContent = '';
+      addClass(frame, 'vs-transfer__qr--empty');
+    }
+    body.appendChild(note);
+    body.appendChild(frame);
+    body.appendChild(text);
+    head.appendChild(title);
+    head.appendChild(close);
+    foot.appendChild(again);
+    dlg.appendChild(head);
+    dlg.appendChild(body);
+    dlg.appendChild(foot);
+    on(close, 'click', function () { closeTransfer(); }, state.transferListeners);
+    on(again, 'click', function () { closeTransfer(); exportIdentity(); }, state.transferListeners);
+    on(dlg, 'cancel', function (ev) { ev.preventDefault(); closeTransfer(); }, state.transferListeners);
+    on(dlg, 'click', function (ev) { if (ev.target === dlg) closeTransfer(); }, state.transferListeners);
+    on(global, 'keydown', function (ev) {
+      if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeTransfer();
+    }, state.transferListeners, true);
+    state.transfer = { dialog: dlg, code: code, address: payload, expires_at: expiresAt || null };
+    return dlg;
+  }
+
+  function closeTransfer() {
+    var dlg = state.transfer && state.transfer.dialog;
+    if (!dlg) return false;
+    state.transfer = null;
+    clearBucket(state.transferListeners);
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+    return true;
+  }
+
+  function showTransfer(code, expiresAt) {
+    var host, dlg;
+    closeTransfer();
+    if (!code) return false;
+    ensureMount();
+    host = (state.host && state.host.parentNode) || doc.body;
+    dlg = buildTransfer(code, expiresAt);
+    host.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') {
+      try { dlg.showModal(); } catch (e) { dlg.setAttribute('open', ''); }
+    } else {
+      dlg.setAttribute('open', '');
+    }
+    var closeBtn = dlg.querySelector('.vs-transfer__close');
+    if (closeBtn && closeBtn.focus) closeBtn.focus();
+    return true;
+  }
+
+  /* POST /signals/visitor/export needs this device's credential, so the offer is
+     conditional on having one: without an identity there is nothing to carry over. */
+  function exportIdentity() {
+    var client = apiClient();
+    if (!client) return Promise.resolve({ ok: false, code: 'no-api' });
+    if (!visitorToken()) {
+      return ensureIdentity().then(function (got) {
+        if (!got) return { ok: false, code: 'identity_unavailable' };
+        return exportIdentity();
+      });
+    }
+    if (state.transfer) {
+      showTransfer(state.transfer.code, state.transfer.expires_at);
+      return Promise.resolve({ ok: true, reused: true, code: state.transfer.code });
+    }
+    state.exports++;
+    return client.visitor.export().then(function (r) {
+      if (!r.ok) {
+        noteError(r.code);
+        return r;
+      }
+      showTransfer(r.data.transfer_code, r.data.expires_at);
+      return r;
+    }, function (e) {
+      noteError(e && e.message ? e.message : e);
+      return { ok: false, code: 'network' };
+    });
   }
 
   /* ---------------- session-scoped read state ---------------- */
@@ -451,7 +1035,13 @@
     items: {}, order: [], nodes: {}, profile: {},
     globalSettings: baseSettings(), globalTokens: {}, motionOff: false,
     timer: 0, retryAt: 0, expiry: {}, reveal: null, revealFor: null, mount: 'none',
-    lastFocus: null, layerListeners: [], revealListeners: []
+    lastFocus: null, layerListeners: [], revealListeners: [], transferListeners: [],
+    noticeListeners: [],
+    /* Identity. The token lives in localStorage and in this field; the rest is this
+       visit's bookkeeping for the counters the suite reads. */
+    token: '', identityId: '', identityState: '', identityPending: null,
+    dismissedThisVisit: {}, dismissalRetried: false, transfer: null, notice: null,
+    dismissals: 0, exports: 0, imports: 0, lastImport: 0, notices: 0, declines: 0
   };
 
   function on(target, ev, fn, bucket, capture) {
@@ -488,7 +1078,33 @@
     if (root) removeClass(host, 'vs-layer--body'); else addClass(host, 'vs-layer--body');
     want.appendChild(host);
     state.mount = root ? 'galaxy' : 'body';
+    rehostSurfaces();
     return true;
+  }
+
+  /* The layer follows the container; the surfaces it already opened have to follow too.
+     A message opened in the moment before the shell builds #void-music-root is a direct
+     child of <body> at that instant, and Music mode force-hides and disarms every body
+     child outside its allowlist — so the visitor would have an open dialog that paints
+     under the Galaxy, takes no click, and cannot even be closed. Re-parenting a modal
+     dialog inside the same document keeps its place in the top layer and keeps it open,
+     which is what makes this a move rather than a reopen. */
+  function rehostSurfaces() {
+    var host = (state.host && state.host.parentNode) || null, nodes, i, moved = 0, focus;
+    if (!host || host === doc.body) return 0;
+    nodes = doc.querySelectorAll('dialog.vs-reveal, dialog.vs-transfer, dialog.vs-import');
+    for (i = 0; i < nodes.length; i++) {
+      if (nodes[i].parentNode === host) continue;
+      host.appendChild(nodes[i]);
+      moved++;
+    }
+    /* Moving a node takes the caret with it, and a dialog nobody can see the caret in is
+       a dialog a keyboard or a remote cannot answer. */
+    if (moved && doc.activeElement === doc.body) {
+      focus = host.querySelector('dialog[open] button');
+      if (focus && focus.focus) focus.focus();
+    }
+    return moved;
   }
 
   function mountHost() {
@@ -576,7 +1192,10 @@
     if (!host) return 0;
     ensureMount();
     for (i = 0; i < state.order.length; i++) {
-      if (state.items[state.order[i]]) ids.push(state.order[i]);
+      /* A star this visitor just closed goes with the click, not at the next read:
+         the removal pass below takes any node whose id is missing from this list. */
+      id = state.order[i];
+      if (state.items[id] && !hiddenThisVisit(id)) ids.push(id);
     }
     if (ids.length > MAX_STARS) ids = ids.slice(0, MAX_STARS);
     g = orb();
@@ -634,6 +1253,7 @@
       msg = messages[i];
       id = msg && msg.id != null ? String(msg.id) : '';
       if (!id || seen[id]) continue;
+      if (hiddenThisVisit(id)) { seen[id] = true; continue; }
       if (typeof msg.title !== 'string' && typeof msg.body !== 'string') continue;
       seen[id] = true;
       state.items[id] = msg;
@@ -736,6 +1356,20 @@
     renderBodyInto(body, msg.body);
     head.appendChild(kind);
     head.appendChild(close);
+    /* The affordance lives here rather than on the page: a message is the only moment
+       a visitor has a reason to mention which messages they have already closed, and
+       an operator's own message is not one of those moments. */
+    if (msg.automatic === true) {
+      var carry = el('button', 'vs-reveal__carry');
+      carry.type = 'button';
+      carry.textContent = 'Close these on my other device';
+      on(carry, 'click', function (ev) {
+        ev.preventDefault();
+        closeReveal();
+        exportIdentity();
+      }, state.revealListeners);
+      foot.appendChild(carry);
+    }
     foot.appendChild(dismiss);
     dlg.appendChild(head);
     dlg.appendChild(title);
@@ -789,6 +1423,10 @@
     if (state.revealFor === id && state.reveal) return true;
     closeReveal();
     markRead(id);
+    /* Clicking an announcement is the dismissal. `=== true` and not "not false" on
+       purpose: a Worker that does not send the field gets the old behaviour, and an
+       operator's own message is never sent to the dismissal route at all. */
+    if (msg.automatic === true) dismissSignal(id);
     /* A sibling of the star layer inside the mount container. Not inside the layer
        (it is pointer-events:none) and not on <html> or <body>: void-music.css sweeps
        the direct children of both in Music Mode (visibility/opacity/pointer-events
@@ -824,7 +1462,9 @@
     if (state.api) return state.api;
     var api = global.VoidSignalsApi;
     if (!api || !api.forPage) return null;
-    state.api = api.forPage();
+    /* The transport asks for the token on every request, so an import that happens
+       after the first paint is already reflected in the next read. */
+    state.api = api.forPage(visitorToken);
     return state.api;
   }
 
@@ -907,6 +1547,7 @@
     state.skipped = '';
     state.host = mountHost();
     loadRead();
+    restoreVisitor();
     applyProfile({ profiles: {}, assignments: {} });
     on(global, 'resize', onResize, state.layerListeners);
     on(global, 'online', function () { loadFeed(true); }, state.layerListeners);
@@ -933,7 +1574,24 @@
         state.galaxyWatch = null;
       }
     }
-    loadFeed(true);
+    /* The order is the feature: a code that arrived in the address is spent before
+       the first read, and an identity is asked for only when this browser has neither.
+       Either way the sky is painted once, from what the Worker says this device may
+       see — and a failure of either step still paints it, just as somebody else would. */
+    var incoming = takeVisitorParam();
+    var boot = incoming ? receiveTransfer(incoming, true) : Promise.resolve(null);
+    boot.then(ensureIdentity).then(function () {
+      return loadFeed(true);
+    });
+    /* A scan aimed at a Void this device already has open never reloads it: the
+       address differs only by its fragment, so the browser fires hashchange and
+       stops. Without this listener the second device would show the page and quietly
+       do nothing with the code somebody just aimed at it. */
+    on(global, 'hashchange', function () {
+      var late = takeVisitorParam();
+      if (!late) return;
+      receiveTransfer(late, false);
+    }, state.layerListeners);
     state.timer = global.setInterval(function () {
       if (state.retryAt && Date.now() < state.retryAt) return;
       poll();
@@ -952,6 +1610,10 @@
       state.galaxyWatch = null;
     }
     clearBucket(state.layerListeners);
+    clearBucket(state.transferListeners);
+    clearBucket(state.noticeListeners);
+    closeTransfer();
+    closeNotice();
     for (k in state.expiry) {
       if (Object.prototype.hasOwnProperty.call(state.expiry, k)) global.clearTimeout(state.expiry[k]);
     }
@@ -972,6 +1634,7 @@
 
   global.VoidSignalsPublic = {
     READ_KEY: READ_KEY,
+    TOKEN_KEY: TOKEN_KEY,
     MAX_STARS: MAX_STARS,
     start: start,
     stop: stop,
@@ -979,6 +1642,22 @@
     open: openMessage,
     close: closeReveal,
     readState: isRead,
+    /* Deliberately the only three doors to the credential: the token itself is never
+       returned by anything here, because a page-level debug helper that hands back a
+       bearer credential is a way to leak it that does not need a bug in this file. */
+    visitor: function () {
+      return {
+        held: !!visitorToken(),
+        identity_id: state.identityId || null,
+        state: state.identityState || 'unknown',
+        dismissed: Object.keys(state.dismissedThisVisit).length
+      };
+    },
+    exportIdentity: exportIdentity,
+    importIdentity: function (code) { return importVisitor(code); },
+    closeTransfer: closeTransfer,
+    closeNotice: closeNotice,
+    dismiss: dismissSignal,
     instance: function () { return state; },
     counts: function () {
       return {
@@ -993,7 +1672,15 @@
         geometry: state.geometry,
         motionOff: !!state.motionOff,
         mount: state.mount,
-        revealed: state.revealFor || null
+        revealed: state.revealFor || null,
+        transfer: !!(state.transfer && state.transfer.code),
+        notice: state.notice ? state.notice.kind : null,
+        visitorHeld: !!visitorToken(),
+        dismissals: state.dismissals,
+        exports: state.exports,
+        imports: state.imports,
+        notices: state.notices,
+        declines: state.declines
       };
     },
     __test: {
@@ -1010,7 +1697,18 @@
       isRead: isRead,
       markRead: markRead,
       categoryLabel: categoryLabel,
-      settingsFor: settingsFor
+      settingsFor: settingsFor,
+      visitorToken: visitorToken,
+      rememberVisitor: rememberVisitor,
+      forgetVisitor: forgetVisitor,
+      restoreVisitor: restoreVisitor,
+      takeVisitorParam: takeVisitorParam,
+      transferUrl: transferUrl,
+      takeKey: takeKey,
+      receiveTransfer: receiveTransfer,
+      closeNotice: closeNotice,
+      hiddenThisVisit: hiddenThisVisit,
+      qrModules: qrModules
     }
   };
 
