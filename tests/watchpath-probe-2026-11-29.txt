@@ -1,5 +1,0 @@
-Temporary watch-path probe, 2026-11-29.
-
-This file exists only to verify that Cloudflare Workers Builds skips
-frontend-only commits to main. It is outside worker/letters/, carries no
-code, and is deleted by the commit immediately following its own.
