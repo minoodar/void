@@ -637,6 +637,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0)).then(() =>
 function scanAnswers(over) {
   const rules = over || {};
   const imported = [];
+  const SKY = { status: 200, body: { ok: true, version: 7, messages: [], profiles: {}, assignments: {} } };
+  let stateReads = 0;
   return {
     imported,
     respond: (url) => {
@@ -652,7 +654,15 @@ function scanAnswers(over) {
       /* An empty sky on purpose: FEED_PAYLOAD is declared further down this file and
          a scan test runs before that line executes. Nothing here is about stars. */
       if (/\/signals\/version$/.test(u)) return { status: 200, body: { ok: true, version: 7 } };
-      return { status: 200, body: { ok: true, version: 7, messages: [], profiles: {}, assignments: {} } };
+      /* The catalogue re-read is the one request the confirmation must not be made to
+         wait for, so it is the one a rule may shape. A rule is either an answer shape
+         or a function of how many reads this page has asked for, so that a test can
+         break the background re-read without breaking the page’s own first one. */
+      if (/\/signals\/state\?/.test(u)) {
+        const shape = typeof rules.state === 'function' ? rules.state(++stateReads) : rules.state;
+        return shape || SKY;
+      }
+      return SKY;
     }
   };
 }
@@ -838,6 +848,176 @@ await test('a scan aimed at a Void that is already open is taken as a scan', asy
   await settle();
   equal(answers.imported.length, 1, 'accepting a late scan did not spend the ticket');
   equal(nodeWith(dom, 'vs-import__title').pop().textContent, 'Linked', 'a late scan said nothing about what it did');
+});
+
+/* ---------------- E3b. the confirmation answers from the import, not from the re-read ---------------- */
+
+/* Record 19.8.3: three Production attempts of the same accept, and one of them never
+   told the visitor anything. The answer was chained behind the catalogue re-read a
+   link kicks off — a request the transport gives no timeout at all, so a read that is
+   merely late also keeps the confirmation late, and one that never lands keeps it
+   forever. These runs put the confirmation beside a re-read that is late and one that
+   fails outright, and hold both to the same rule: the import answers, the visitor is
+   told, and the sky is repainted whenever the Worker gets around to it. */
+
+/* The harness stubs the layer’s setTimeout so a 90 s poll cannot keep the suite alive;
+   a lagged response is a real timer, so waiting for one is made from the host’s own. */
+const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+
+/* nodeWith() sees every node the layer has ever built, including the ones it took down,
+   which is what a test of a replaced notice needs to tell apart. A dialog the visitor
+   can still see is one still reachable from <body>. */
+function mounted(dom, cls) {
+  const hit = [];
+  (function walk(n) {
+    if ((' ' + n.className + ' ').indexOf(' ' + cls + ' ') >= 0) hit.push(n);
+    n.children.forEach(walk);
+  })(dom.body);
+  return hit;
+}
+
+/* The accept path from §6: a device that already has its own identity, a ticket aimed
+   at it, and the visitor choosing the other device. Returns the pieces a test then
+   reads, so each test decides for itself how long to wait. */
+async function acceptScan(over) {
+  /* The ticket an already-known device is offered came from another device, so the
+     default answer names somebody else’s identity; a test that wants a refusal or the
+     device’s own identity passes its own `import` rule. */
+  const answers = scanAnswers(Object.assign({ import: IMPORT_PRESENT }, over || {}));
+  const loaded = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: { [KEY]: TOK },
+    respond: answers.respond
+  });
+  await settle();
+  const buttons = nodeWith(loaded.dom, 'vs-import__button');
+  equal(buttons.length, 2, 'the fix let a scan overwrite an existing identity without asking first');
+  equal(answers.imported.length, 0, 'a ticket was spent before anybody answered for it');
+  /* How many catalogue reads the page had asked for before anybody answered. Tests
+     below count from here, because the harness itself does one read while it boots. */
+  const before = loaded.requests.filter((q) => /\/signals\/state\?/.test(q.url)).length;
+  click(buttons[1]);
+  return {
+    answers, loaded, buttons, before,
+    reads: () => loaded.requests.filter((q) => /\/signals\/state\?/.test(q.url))
+  };
+}
+
+await test('a confirmed link is told at once, while the catalogue re-read is still in flight', async () => {
+  const run = await acceptScan({ state: { lag: 400 } });
+  await settle();
+  equal(run.loaded.P.counts().imports, 1, 'the import did not run exactly once');
+  equal(run.loaded.P.counts().notice, 'result', 'the visitor was told nothing while a read was in flight');
+  equal(titleOf(run.loaded.dom), 'Linked', 'wrong headline for a confirmed link: ' + titleOf(run.loaded.dom));
+  equal(mounted(run.loaded.dom, 'vs-import__title').length, 1, 'the question is still mounted under the answer');
+  equal(run.loaded.local.get(KEY), TOK, 'the confirmation arrived with a different credential in hand');
+  equal(run.loaded.P.visitor().identity_id, OTHER_ID, 'the device did not move onto the identity the ticket named');
+  /* Exactly the two reads this path always made: the background re-read the link
+     starts, and the page’s own first paint at the end of its boot chain. A third
+     would mean the confirmation now asks for the sky twice. */
+  equal(run.reads().length - run.before, 2, 'accepting a link did not leave the catalogue to be re-read');
+  const built = run.loaded.P.counts().notices;
+  await wait(520);
+  equal(run.loaded.P.counts().notices, built, 'the late re-read built a notice of its own');
+  equal(run.loaded.P.counts().notice, 'result', 'the late re-read took the answer away');
+  equal(titleOf(run.loaded.dom), 'Linked', 'the late re-read changed the answer the visitor already had');
+});
+
+await test('a catalogue re-read that never answers cannot take the confirmation with it', async () => {
+  /* The Production shape: the request goes out and no answer ever comes back, and no
+     timeout exists anywhere to give up on it. Waiting must not be able to matter. The
+     second read only — the first is the page painting its own sky before anybody
+     answered, and this is about the one the accept starts. */
+  const run = await acceptScan({ state: (n) => (n === 2 ? { hangs: true } : null) });
+  await settle();
+  await wait(250);
+  equal(run.loaded.P.counts().notice, 'result', 'a re-read that never answered left the visitor with no answer');
+  equal(titleOf(run.loaded.dom), 'Linked', 'a re-read that never answered changed what the visitor was told');
+  equal(mounted(run.loaded.dom, 'vs-import__title').length, 1, 'the question came back under the answer');
+  equal(run.loaded.P.counts().notices, 2, 'the visitor was told more than once for one accept');
+  equal(run.reads().length - run.before, 2, 'and yet the sky was not asked for again after the link');
+});
+
+await test('a catalogue re-read that is refused outright cannot take the confirmation with it', async () => {
+  const escaped = [];
+  const hook = (reason) => escaped.push(String((reason && reason.message) || reason));
+  process.on('unhandledRejection', hook);
+  const run = await acceptScan({ state: { reject: 'the catalogue read never answered' } });
+  await settle();
+  await wait(80);
+  process.off('unhandledRejection', hook);
+  equal(run.loaded.P.counts().notice, 'result', 'a failed re-read left the visitor with no answer');
+  equal(titleOf(run.loaded.dom), 'Linked', 'a failed re-read dressed a link as something else');
+  assert(run.loaded.P.counts().errors >= 1, 'the failed re-read went unrecorded');
+  /* The wording of a transport failure is the shared client’s, not this layer’s: all
+     that is being proved here is that it was written down while the answer stayed up. */
+  assert(String(run.loaded.P.counts().lastError).length > 3, 'the failed re-read left no last error behind');
+  equal(escaped.length, 0, 'the background re-read rejected all the way out of the layer: ' + escaped.join(', '));
+  equal(run.loaded.P.counts().notices, 2, 'the visitor was told more than once for one accept');
+});
+
+await test('a refused ticket keeps its own sentence even when the re-read is what breaks', async () => {
+  const run = await acceptScan({
+    import: { status: 429, body: { ok: false, error: 'too_many_identities' } },
+    state: { reject: 'the catalogue read never answered' }
+  });
+  await settle();
+  await wait(80);
+  equal(run.answers.imported.length, 1, 'a refusal was tried more than once');
+  equal(titleOf(run.loaded.dom), 'Not right now', 'a refusal was dressed as a success: ' + titleOf(run.loaded.dom));
+  assert(!/Linked/.test(linesOf(run.loaded.dom)), 'a refusal said the words of a link: ' + linesOf(run.loaded.dom));
+  equal(run.loaded.local.get(KEY), TOK, 'a refusal changed this device’s own credential');
+  assert(run.loaded.P.visitor().identity_id !== OTHER_ID, 'a refusal moved the device onto the ticket’s identity');
+  /* One read only — the page’s own first paint, once its boot chain reaches that
+     point. A second would mean a link that never happened still asked for the sky. */
+  equal(run.reads().length - run.before, 1, 'a refused link started a catalogue re-read anyway');
+});
+
+await test('answering the same question twice does not tell the visitor twice', async () => {
+  const run = await acceptScan({ state: { lag: 300 } });
+  click(run.buttons[1]);
+  click(run.buttons[0]);
+  await settle();
+  await wait(400);
+  equal(run.answers.imported.length, 1, 'one answer spent the ticket twice');
+  equal(run.loaded.P.counts().imports, 1, 'the import ran twice for one answer');
+  equal(run.loaded.P.counts().notices, 2, 'the visitor was told more than once: ' + run.loaded.P.counts().notices);
+  equal(mounted(run.loaded.dom, 'vs-import--result').length, 1, 'more than one confirmation is mounted');
+  equal(mounted(run.loaded.dom, 'vs-import--ask').length, 0, 'the question is still on screen as well');
+});
+
+await test('the controls of the confirmation still work after the background read lands', async () => {
+  const run = await acceptScan({ state: { lag: 250 } });
+  await settle();
+  const done = mounted(run.loaded.dom, 'vs-import__button');
+  equal(done.length, 1, 'the confirmation offers no way out');
+  const result = mounted(run.loaded.dom, 'vs-import--result')[0];
+  assert(!!result, 'no confirmation is mounted to close');
+  await wait(400);
+  click(done[0]);
+  await settle();
+  equal(run.loaded.P.counts().notice, null, 'Done did not close the confirmation that arrived first');
+  equal(result.parentNode, null, 'the closed confirmation is still mounted');
+});
+
+await test('a cold device that scans still paints its sky exactly once', async () => {
+  const answers = scanAnswers({ state: { lag: 200 } });
+  const loaded = await loadBoth({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: {},
+    respond: answers.respond
+  });
+  await settle();
+  equal(answers.imported.length, 1, 'a cold scan did not spend its ticket');
+  equal(titleOf(loaded.dom), 'Linked', 'a cold scan did not say what it did');
+  /* Two, and only two: the harness’s own read while it boots, and the page’s first
+     paint. A scan answered before the first paint is still answered once, because
+     `refresh === false` there hands the read back to boot rather than doing its own. */
+  equal(loaded.requests.filter((q) => /\/signals\/(state|messages)\?/.test(q.url)).length, 2,
+    'a first-paint scan changed how often the catalogue is read');
+  await wait(300);
+  equal(loaded.requests.filter((q) => /\/signals\/(state|messages)\?/.test(q.url)).length, 2,
+    'the lag alone changed the number of catalogue reads');
 });
 
 await test('nothing on the page, in an address or in a request line carries the permanent token', async () => {
@@ -1112,10 +1292,26 @@ async function loadBoth(opts) {
       requests.push({ url: String(url), init: init || {} });
       if (typeof want.respond === 'function') {
         const answered = want.respond(String(url), init || {});
-        return Promise.resolve({
+        const reply = () => Promise.resolve({
           status: answered && answered.status ? answered.status : 200,
           text: async () => JSON.stringify(answered && answered.body ? answered.body : {})
         });
+        /* A rule may hold an answer back (`lag`, milliseconds on a real timer — the
+           layer’s own setTimeout is stubbed to nothing here), refuse it outright
+           (`reject`), or never answer at all (`hangs`). Those are the three shapes the
+           re-read took in Production: late, refused, and one that simply stopped, which
+           is the one the transport has no timeout for. */
+        if (answered && answered.hangs) return new Promise(function () {});
+        if (answered && answered.reject) {
+          return new Promise(function (_res, rej) {
+            const fail = () => rej(new Error(String(answered.reject)));
+            if (answered.lag) globalThis.setTimeout(fail, answered.lag); else fail();
+          });
+        }
+        if (answered && answered.lag) {
+          return new Promise(function (res) { globalThis.setTimeout(() => res(reply()), answered.lag); });
+        }
+        return reply();
       }
       const body = /\/signals\/version$/.test(String(url))
         ? { ok: true, version: FEED_PAYLOAD.version }
