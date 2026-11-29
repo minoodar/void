@@ -180,6 +180,8 @@
     cometGapS: 10, cometGapRand: 12, // فاصلهٔ دو دنباله‌دار؛ بدونِ وابستگی به اوج
     cometStrength: 0.62
   };
+  // محدودکننده‌های تزئینیِ پس‌زمینه؛ مستقل از FEAT و حرکت/هندسهٔ کهکشان مرکزی.
+  const BGFX = { vaporAmt: 0.32, smokeAmt: 0.26, contrastCap: 0.78, mid: 0.18, low: 0.14, treble: 0.08 };
   const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
   // §SHOW جدولِ زمان‌بندیِ «کارگردان». همهٔ بازه‌ها ثانیه‌اند و هر بار با rngِ خودِ نمایش
   // کمی جابه‌جا می‌شوند تا تکرارِ آشکار در ۶۰ ثانیه نیفتد.
@@ -232,6 +234,7 @@
     kLo: 0, kHi: 0, pcIdx: null, pcW: null, bandIdx: null, kC0: 0, kC1: 0,
     raw: new Float32Array(12), band: new Float32Array(12), chroma: new Float32Array(12),
     bright: 0.2, db: -90, base: -60, warm: 4, snap: true, fluxBase: FLUX_SEED, fluxR: 1, prevFluxR: 1, centroidR: 0.4, conf: 0, energy: 0,
+    energyDelta: 0, transient: 0, highAvg: 0,
     silent: true, measured: 0, ok: false, pk: -30, fl: -50, en: 0, src: null,
     web: false, sink: null, gestureArmed: false, retryGo: null,
     tapped: true, bassAvg: 0, bassPrev: 0, bassBeat: false, lastBass: -9, tAcc: 0, kBass: 1,
@@ -1349,6 +1352,15 @@
     A.low += (lowTarget - A.low) * expK(dt, lowTarget > A.low ? 0.18 : 0.72);
     A.mid += (midTarget - A.mid) * expK(dt, midTarget > A.mid ? 0.20 : 0.78);
     A.high += (highTarget - A.high) * expK(dt, highTarget > A.high ? 0.12 : 0.62);
+    // پاکت‌های دیداریِ کوچک: فقط از شاهدِ تحلیلگرِ زنده؛ FEAT و برچسب‌های صداقتش دست‌نخورده می‌مانند.
+    const energyDelta = A.silent ? 0 : clamp((A.energy - (A.energyPrev || 0)) / Math.max(0.025, dt), -1.8, 1.8);
+    A.energyDelta += (energyDelta - A.energyDelta) * expK(dt, energyDelta > A.energyDelta ? 0.16 : 0.42);
+    const highBaseline = Math.max(0.025, A.highAvg);
+    const transientTarget = A.silent ? 0 : clamp((highTarget - highBaseline * 1.12) / Math.max(0.18, highBaseline * 1.8), 0, 1);
+    A.transient += (transientTarget - A.transient) * expK(dt, transientTarget > A.transient ? 0.10 : 0.20);
+    A.transient = Math.min(A.transient, 0.65);
+    A.highAvg += (highTarget - A.highAvg) * expK(dt, 1.8);
+    A.energyPrev = A.energy;
 
     if (!needSpec) return;
     const S = A.fS; A.anS.getFloatFrequencyData(S);
@@ -1443,7 +1455,7 @@
     A.snap = true; A.warm = 1.5; A.fSeed = true; A.measured = 0;
     A.fluxBase = FLUX_SEED; A.fluxR = 1; A.prevFluxR = 1;
     A.bassAvg = 0; A.bassPrev = 0; A.bassBeat = false; A.bassRatio = 0; A.lastBass = A.tAcc;
-    A.bandNorm = 0;
+    A.bandNorm = 0; A.energyDelta = 0; A.transient = 0; A.highAvg = 0; A.energyPrev = 0;
     FEAT.onset = false; FEAT.beat = false; FEAT.onsetStrength = 0; FEAT.lastOnsetAt = -9;
   }
 
@@ -1475,7 +1487,8 @@
     },
     L: { aurora: 0, galaxy: 0, lum: 0.4 },
     phase: 0, pulse: { t0: -9, amp: 0 }, tick: 0, tickAcc: 0, time: 0,
-    tilt: 0, tiltT: 0, spiralPh: 0, spiralPhT: 0, structure: 0, seed3: [0.3, 0.6, 0.1], track: 0,
+    tilt: 0, tiltT: 0, spiralPh: 0, spiralPhT: 0, structure: 0,
+    energyRise: 0, percussion: 0, visualTransient: 0, seed3: [0.3, 0.6, 0.1], track: 0,
     bandIn: new Float32Array(12), bandOut: new Float32Array(12), auroraStart: 0, auroraN: 0, noteC: [0.6, 0.7, 1.0],
     cpuMs: 0, haloT: 0, flare: 0, tintC: [1.0, 0.86, 0.60], grace: 0, synE: 0.5,
     q: 1, slowN: 0, fastN: 0, rich: 0.8,
@@ -1579,6 +1592,7 @@ precision highp float;
 uniform vec2 uRes; uniform float uTime; uniform float uLevel; uniform vec3 uSeed; uniform vec3 uTint;
 uniform vec2 uHole; uniform float uAsp, uBend; uniform vec4 uInfall[3]; uniform float uInfallTail, uHorizon;
 uniform vec4 uBand; uniform vec4 uBandP; uniform float uBandLow; uniform vec4 uBloom[3];
+uniform float uVaporAmt, uSmokeAmt, uBgContrastCap, uBgAudioMid, uBgAudioLow, uBgAudioTreble;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -1626,6 +1640,7 @@ void main(){
   vec3 infallColor = mix(vec3(0.76, 0.86, 1.0), uTint, 0.10);
   vec3 distantGalaxy = vec3(0.0);
   float bandDens = 0.0;
+  vec3 backgroundLayers = vec3(0.0);
   if (uBandP.x > 0.001) {
     // راه شیری: نواری مورب با برآمدگی گرم، شیارِ تاریکِ غبار و ابرهای ستاره‌ای (نه مارپیچِ روبه‌رو)
     vec2 rel = uv0 * metric - 0.5 * metric;
@@ -1657,6 +1672,24 @@ void main(){
     loc = clamp(loc, 0.0, 1.4);
     dens *= (1.0 + 1.5 * loc * smoothstep(0.25, 0.85, clouds)) * (1.0 - 0.45 * loc * dust);
     bandDens = clamp(dens * 0.6, 0.0, 1.0);
+    // Broad, slowly drifting background layers. Keep their center muted so the primary disk and hole stay clear.
+    float centerQuiet = smoothstep(0.16, 0.48, r);
+    float bgActivity = smoothstep(0.002, 0.025, max(uBgAudioLow, max(uBgAudioMid, uBgAudioTreble)));
+    float bgTime = uTime * 0.00012 * bgActivity;
+    vec2 vaporP = vec2(s * 2.2 + bgTime * (0.35 + uBgAudioMid * 0.25), d * 13.0 + sd * 0.4);
+    float vaporShape = fbm(vaporP + vec2(fbm(vaporP * 0.55), bgTime * 0.12));
+    float vaporThreads = smoothstep(0.60, 0.84, vaporShape) * (1.0 - smoothstep(0.90, 0.98, vaporShape));
+    float vaporDust = fbm(vaporP * vec2(1.8, 0.72) + 7.3);
+    float vaporEdgeSpark = smoothstep(0.82, 0.98, vaporDust) * uBgAudioTreble * 0.08;
+    vec3 vaporColor = mix(vec3(0.62, 0.72, 0.88), vec3(0.92, 0.68, 0.46), clamp(uBgAudioLow * 0.55, 0.0, 0.28));
+    vec3 vapor = vaporColor * (vaporThreads * (0.035 + uBgAudioMid * 0.045) + vaporEdgeSpark) * uVaporAmt * centerQuiet;
+    vec2 smokeP = vec2(s * 0.68 + bgTime * (0.18 + uBgAudioLow * 0.12), d * 2.7 + cos(s * 0.8 + bgTime) * 0.16);
+    float smokeField = fbm(smokeP + vec2(fbm(smokeP * 0.62 + 3.1), -bgTime * 0.08));
+    float smokeMask = smoothstep(0.30, 0.72, smokeField) * (1.0 - smoothstep(0.80, 0.97, abs(d) / max(w, 0.001)));
+    vec3 smokeColor = mix(vec3(0.16, 0.26, 0.46), vec3(0.42, 0.22, 0.38), clamp(0.35 + uBgAudioLow * 0.30 - uBgAudioMid * 0.08, 0.0, 0.72));
+    vec3 smoke = smokeColor * smokeMask * (0.045 + 0.035 * uBgAudioMid + 0.025 * uBgAudioLow) * uSmokeAmt * centerQuiet;
+    backgroundLayers = vapor + smoke;
+    backgroundLayers = min(backgroundLayers, vec3(clamp(uBgContrastCap, 0.0, 0.82) * 0.12));
     // رنگ: مرکزِ کهربایی، حاشیهٔ آبی-سفید؛ موسیقیِ روشن‌تر کمی سردتر، گرم و کم‌فرکانس گرم‌تر
     float warmMix = clamp(0.10 + 0.85 * bulge * bulgeW + 0.30 * (1.0 - uBandP.w), 0.0, 1.0);
     vec3 col = mix(vec3(0.50, 0.66, 1.0), vec3(1.0, 0.76, 0.50), warmMix);
@@ -1666,9 +1699,11 @@ void main(){
     vec3 lum = col * dens * expo * 0.48 * dimNear;
     distantGalaxy = lum / (1.0 + 0.9 * lum);
   }
-  vec3 ambient = mix(vec3(0.10, 0.62, 0.94), uTint, 0.14) * cloud + infallColor * spiralLight + distantGalaxy;
+  vec3 ambient = mix(vec3(0.10, 0.62, 0.94), uTint, 0.14) * cloud + infallColor * spiralLight + distantGalaxy + backgroundLayers;
   ambient *= smoothstep(0.05, 0.22, uv0.y) * (1.0 - smoothstep(0.78, 0.95, uv0.y));   // لبهٔ بالا و پایینِ تصویر سیاه
-  o = vec4(pow(max(ambient, 0.0), vec3(0.92)), bandDens);   // آلفا = چگالیِ نوار (فقط برای ستاره‌های نوار؛ blit آن را صفر می‌کند)
+  float bgCap = clamp(uBgContrastCap, 0.0, 0.82);
+  vec3 cappedAmbient = min(max(ambient, 0.0), vec3(bgCap));
+  o = vec4(pow(cappedAmbient, vec3(0.92)), bandDens);   // آلفا = چگالیِ نوار (فقط برای ستاره‌های نوار؛ blit آن را صفر می‌کند)
 }`;
 
   /* ستاره‌هایی که از بازوها جدا می‌شوند: مارپیچِ طلاییِ کم‌عمر. همه‌چیز روی GPU از زمان محاسبه می‌شود (بدون به‌روزرسانیِ بافر) */
@@ -1820,7 +1855,7 @@ in vec2 aPolar;   // r, theta0
 in vec4 aMisc;    // seed, size, band (0..11 = pitch class, 12 = inner dust, 13 = outer dust), tier
 in float aU;      // position inside its band, 0..1
 uniform vec2 uView; uniform vec2 uCenter; uniform float uScale, uSin, uTilt, uPx, uHalf, uDiskBreath, uHoleR;
-uniform float uPhase, uReveal, uLum, uTime, uPulseR, uPulseA, uDim, uMid, uHigh, uStructure;
+uniform float uPhase, uReveal, uLum, uTime, uPulseR, uPulseA, uDim, uMid, uHigh, uStructure, uTransient;
 uniform float uDive, uTravel, uCull;   // شیرجه: uDive ۰..۱، مسافتِ حرکت، و خاموش‌کردنِ برشِ نیمهٔ دیسک
 uniform float uChroma[12]; uniform vec3 uPal[12]; uniform float uTint[12];   // uTint: «لمسِ رنگ» هر لایه (۰ = سفید، ۱ = رنگِ کاملِ نت)
 uniform sampler2D uAur; uniform float uAurMix;
@@ -1966,7 +2001,7 @@ void main(){
     col = mix(col, normalize(ac + 0.02) * 0.95, clamp(al * 2.0, 0.0, 0.32) * uAurMix);
     lum *= 1.0 + 1.5 * al * uAurMix;
   }
-  float highGlint = uHigh * smoothstep(0.91, 0.995, seed) * (0.5 + 0.5 * sin(uTime * (1.8 + seed * 1.3) + seed * 47.0));
+  float highGlint = (uHigh + 0.14 * uTransient) * smoothstep(0.91, 0.995, seed) * (0.5 + 0.5 * sin(uTime * (1.8 + seed * 1.3) + seed * 47.0));
   float depthGlow = mix(1.0, 0.88 + 1.20 * depth, warp);          // ستاره‌های نزدیک به خروج، روشن‌تر و درشت‌تر
   float tunnelDop = mix(dop, 1.0, warp);
   float fade = mix(1.0, loopFade, warp);
@@ -2452,10 +2487,10 @@ void main(){
 
       G = {};
       G.auroraValid = false;
-      G.aurora = program(gl, VS_TRI, FS_AURORA, ['uRes', 'uTime', 'uLevel', 'uSeed', 'uTint', 'uHole', 'uAsp', 'uBend', 'uInfall[0]', 'uInfallTail', 'uHorizon', 'uBand', 'uBandP', 'uBandLow', 'uBloom[0]']);
+      G.aurora = program(gl, VS_TRI, FS_AURORA, ['uRes', 'uTime', 'uLevel', 'uSeed', 'uTint', 'uHole', 'uAsp', 'uBend', 'uInfall[0]', 'uInfallTail', 'uHorizon', 'uBand', 'uBandP', 'uBandLow', 'uBloom[0]', 'uVaporAmt', 'uSmokeAmt', 'uBgContrastCap', 'uBgAudioMid', 'uBgAudioLow', 'uBgAudioTreble']);
       G.blit = program(gl, VS_TRI, FS_BLIT, ['uTex', 'uRes', 'uMix']);
       G.cosmic = program(gl, VS_COSMIC_DOTS, FS_COSMIC_DOTS, ['uView', 'uPx', 'uTime', 'uLevel', 'uGlow', 'uAspect', 'uPrimary', 'uReveal[0]', 'uBandTex', 'uBandAmt', 'uBandHigh']);
-      G.dots = program(gl, VS_DOTS, FS_OCCLUDED_DOTS, ['uView', 'uCenter', 'uScale', 'uSin', 'uTilt', 'uPx', 'uHalf', 'uDiskBreath', 'uHoleR', 'uPhase', 'uReveal', 'uLum', 'uTime', 'uPulseR', 'uPulseA', 'uDim', 'uMid', 'uHigh', 'uStructure', 'uChroma', 'uPal', 'uAur', 'uAurMix', 'uTint', 'uDive', 'uTravel', 'uCull', 'uOccl']);
+      G.dots = program(gl, VS_DOTS, FS_OCCLUDED_DOTS, ['uView', 'uCenter', 'uScale', 'uSin', 'uTilt', 'uPx', 'uHalf', 'uDiskBreath', 'uHoleR', 'uPhase', 'uReveal', 'uLum', 'uTime', 'uPulseR', 'uPulseA', 'uDim', 'uMid', 'uHigh', 'uStructure', 'uTransient', 'uChroma', 'uPal', 'uAur', 'uAurMix', 'uTint', 'uDive', 'uTravel', 'uCull', 'uOccl']);
       G.aurDots = program(gl, VS_AUR_DOTS, FS_AUR_DOTS, ['uView', 'uCenter', 'uScale', 'uSin', 'uTilt', 'uPx', 'uHalf', 'uDiskBreath', 'uPhase', 'uTime', 'uLevel', 'uLum', 'uLow', 'uMid', 'uHigh', 'uDim', 'uChroma', 'uHoleR', 'uTint']);
       G.hor = program(gl, VS_TRI, FS_HORIZON, ['uCanvas', 'uPx', 'uCenter', 'uScale', 'uHoleR', 'uLevel', 'uLum', 'uTime', 'uEnergy', 'uBass', 'uFlare', 'uAxis', 'uTint', 'uArt', 'uArtAmt', 'uArtDim']);
     } catch (e) { failVisualizer('WebGL setup or shader failure', e); return false; }
@@ -3045,6 +3080,14 @@ void main(){
       const k = Math.exp(-dt / 0.55);
       A.low *= k; A.mid *= k; A.high *= k;
     }
+    // Small visual-only envelopes: live analyzer evidence only; FEAT and its truth labels stay unchanged.
+    const liveCue = FEAT.live && !rm && V.playing;
+    const riseTarget = liveCue ? clamp((A.energyDelta - 0.10) / 1.1, 0, 1) : 0;
+    const transientTarget = liveCue ? clamp(A.transient, 0, 1) : 0;
+    V.energyRise += clamp((riseTarget - V.energyRise) * expK(dt, riseTarget > V.energyRise ? 0.22 : 0.65), -dt * 0.8, dt * 0.8);
+    V.percussion += clamp((transientTarget - V.percussion) * expK(dt, transientTarget > V.percussion ? 0.055 : 0.24), -dt * 1.2, dt * 1.2);
+    V.percussion = Math.min(V.percussion, 0.65);
+    V.visualTransient = Math.min(0.22, V.percussion * 0.14 + V.energyRise * 0.035);
 
     const soft = 1 - energy;
     /* §IDLE blend: در حالتِ «صدا هست، موسیقی نیست» هر دو لایه با وزنِ idleX به صفر می‌روند؛
@@ -3342,6 +3385,9 @@ void main(){
     const gl = V.gl;
     if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) throw new Error('WebGL context lost during render');
     const rm = reduced();
+    const visualTransient = !rm && V.playing && FEAT.quality === 'live'
+      ? clamp(V.visualTransient || 0, 0, 0.22)
+      : 0;
     const La = V.L.aurora, Lg = V.L.galaxy;
     // §SHOW کرومایِ آپلودشده: در حالت‌های عینی همان A.chroma است؛ فقط در ambientِ با نمایش روشن،
     // آرایهٔ آرایشیِ جدا (مخلوطی از همان داده + منحنیِ زمان) برمی‌گردد. A.chroma هیچ‌وقت نوشته نمی‌شود.
@@ -3402,6 +3448,13 @@ void main(){
       gl.uniform4f(G.aurora.u.uBand, c.bandAngle, c.bandOffset, c.bandBulge, c.bandWidth);
       gl.uniform4f(G.aurora.u.uBandP, bandAmt, c.revelationSeed, c.revelationEnergy, bandTemp);
       gl.uniform1f(G.aurora.u.uBandLow, rm ? 0 : FEAT.bass);
+      const bgAudioLive = !rm && FEAT.quality === 'live';
+      gl.uniform1f(G.aurora.u.uVaporAmt, clamp(BGFX.vaporAmt, 0, 0.35));
+      gl.uniform1f(G.aurora.u.uSmokeAmt, clamp(BGFX.smokeAmt, 0, 0.30));
+      gl.uniform1f(G.aurora.u.uBgContrastCap, clamp(BGFX.contrastCap, 0.72, 0.82));
+      gl.uniform1f(G.aurora.u.uBgAudioMid, bgAudioLive ? clamp(FEAT.mid * BGFX.mid, 0, BGFX.mid) : 0);
+      gl.uniform1f(G.aurora.u.uBgAudioLow, bgAudioLive ? clamp(FEAT.bass * BGFX.low, 0, BGFX.low) : 0);
+      gl.uniform1f(G.aurora.u.uBgAudioTreble, bgAudioLive ? clamp(FEAT.treble * BGFX.treble, 0, BGFX.treble) : 0);
       gl.uniform4fv(G.aurora.u['uBloom[0]'], bloomUniform(c.activeElapsed));
       infall.fill(0);                                                   // دنباله‌دارها حالا با روبانِ جدا رسم می‌شوند (drawComets)
       gl.uniform4fv(G.aurora.u['uInfall[0]'], infall);
@@ -3480,6 +3533,7 @@ void main(){
         const baseDim = clamp(0.45 + 0.55 * V.scale / 700, 0.45, 1);
         gl.uniform1f(u.uDim, Math.max(baseDim, tunnelMode ? 0.95 * dive : 0));
         gl.uniform1f(u.uMid, rm ? 0 : FEAT.mid); gl.uniform1f(u.uHigh, rm ? 0 : FEAT.treble); gl.uniform1f(u.uStructure, rm ? 0 : V.structure);
+        gl.uniform1f(u.uTransient, visualTransient);
         gl.uniform1f(u.uDive, dive); gl.uniform1f(u.uTravel, V.travel);
         // §B وزنِ دو پاس از splitWeights() خوانده می‌شود؛ dive=0 → همان (۱,۱)ِ همیشگی.
         gl.uniform1f(u.uCull, sw.hard ? -1 : sw.halfW); gl.uniform1f(u.uOccl, sw.hard ? 0 : sw.halfW);
@@ -3713,6 +3767,7 @@ void main(){
     }, 'to:retime-700ms'), 700);
     const r = mulberry32((seed ^ V.session) >>> 0);
     V.track++;
+    V.energyRise = 0; V.percussion = 0;
     V.tiltT = (r() - 0.5) * 0.35;                // ±۱۰° شیبِ دیسک
     V.spiralPhT = r() * TAU;
     V.seed3 = [r(), r(), r()];
