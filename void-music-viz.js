@@ -1495,7 +1495,7 @@
     rs: 1, W: 0, H: 0, vw: 0, vh: 0, cx: 0, cy: 0, scale: 1, incl: 24, N: 0,
     breath: { mix: 0, pitch: 50, zoom: 1, disk: 0, ready: false },
     dive: 0, travel: 0,
-    opening: { started: false, elapsed: 0, progress: 0, cycleS: 60, eventS: 12, evLen: 0, openS: 12, phase: 'idle', cam: 0, evAt: -1, nextAt: 0 },
+    opening: { started: false, elapsed: 0, progress: 0, cycleS: 60, eventS: 12, evLen: 0, openS: 12, phase: 'idle', cam: 0, rollFade: 0, evAt: -1, nextAt: 0 },
     cosmic: {
       rng: null, nextCometAt: 0, lastPeakAt: -100, peakCandidateUntil: -100, prevEnergy: 0,
       wakeStart: -100, wakeUntil: -100, wakeTier: 0, wakeStrength: 0, glow: 0,
@@ -3182,6 +3182,8 @@ void main(){
     const narrating = !pst.on && !V.entrance.pending && !V.entrance.active;
     const inGate = openingActive && V.opening.started && narrating;
     if (inGate) V.opening.elapsed += dt;
+    // محوِ رول یک‌بار برای همیشه صعود می‌کند: پایانِ آهنگ نباید آن را به صفر ببرد و startRoll را ناگهانی برگرداند.
+    if (V.opening.started) V.opening.rollFade = Math.max(V.opening.rollFade, smoother5(V.opening.elapsed / BREATH.rollFadeS));
     const cycleS = Math.max(1, V.opening.cycleS || BREATH.maxCycleS);
     const eventS = Math.max(1, V.opening.eventS || 12);
     // طولِ رویدادِ در جریان فریز می‌شود (evLen): آهنگِ تازه نباید وسطِ یک صعود/فرود منحنی را بشکند
@@ -3422,7 +3424,7 @@ void main(){
     const cameraPitch = lerp(baseIncl, breathPitch, mix);
     const sinI = Math.sin(cameraPitch * Math.PI / 180);
     const sceneScale = V.scale * lerp(1, breathZoom, mix);
-    const rollFade = V.opening.started ? smoother5(V.opening.elapsed / BREATH.rollFadeS) : 0;
+    const rollFade = clamp(V.opening.rollFade, 0, 1);
     const roll = (V.rollNow || V.tilt) + (rm ? 0 : (1 - rollFade) * BREATH.startRoll);
     gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND);
     if (V.cosmic.bandDirty && G.bandBuf) uploadBandStars();
@@ -3761,14 +3763,19 @@ void main(){
     Q.fpsEma = 0; Q.msEma = 0; Q.grace = performance.now() + 1500;
     clearTimeout(V.retimeT);
     V.retimeT = setTimeout(guard(function () {
-      if (V.playing && VM.isOpen() && !reduced()) {
-        if (V.opening.started) retimeOpening(); else startCinematicOpening();
-      }
+      if (!V.playing || !VM.isOpen() || reduced()) return;
+      if (V.opening.started) retimeOpening();
+      else if (V.opening.phase === 'closing' && V.opening.cam > 0.02) {
+        // دوربین هنوز در حالِ بیرون‌آمدن است: از همین موقعیت ادامه بده، از صفر شروع نکن.
+        V.opening.started = true; V.opening.phase = 'travel';
+        V.opening.evAt = -1; V.opening.evLen = 0;
+        retimeOpening();
+      } else startCinematicOpening();
     }, 'to:retime-700ms'), 700);
     const r = mulberry32((seed ^ V.session) >>> 0);
     V.track++;
     V.energyRise = 0; V.percussion = 0;
-    V.tiltT = (r() - 0.5) * 0.35;                // ±۱۰° شیبِ دیسک
+    if (V.track === 1) V.tiltT = (r() - 0.5) * 0.35;   // شیبِ آغازین؛ در زنجیرهٔ آهنگ‌ها جهت حفظ می‌شود
     V.spiralPhT = r() * TAU;
     V.seed3 = [r(), r(), r()];
     resetTransient();                                             // آهنگِ تازه: فلاکس/باسِ آهنگِ قبل نباید ضربهٔ کاذب بسازد
@@ -3937,15 +3944,14 @@ void main(){
   function retimeOpening() {
     const T = openingTiming();
     V.opening.cycleS = T.cycleS; V.opening.eventS = T.eventS;
-    // openS همواره «طولِ کلِ گشایش» است، نه زمانِ باقی‌مانده: در میانهٔ گشایش فقط می‌تواند کوتاه شود
-    // (کوتاه‌شدنِ ناگهانی پیشرفتِ دوربین را به جلو می‌اندازد؛ بلندشدن آن را به عقب می‌برد و پرش می‌شود)
-    if (V.opening.phase === 'open') V.opening.openS = Math.max(V.opening.elapsed + 2, Math.min(T.openS, V.opening.openS));
+    // openS دست‌نخورده می‌ماند تا منحنیِ جاری و پیشرفتِ دوربین پیوسته بماند؛
+    // کوتاه‌کردنِ گشایشِ در جریان آن را جلو می‌اندازد و پرش می‌سازد.
     if (V.opening.phase !== 'travel') V.opening.nextAt = 0;
   }
   function resetCinematicOpening() {
     V.opening.started = false; V.opening.phase = 'idle';
     V.opening.elapsed = 0; V.opening.progress = 0; V.opening.cycleS = 60;
-    V.opening.eventS = 12; V.opening.openS = 12; V.opening.cam = 0; V.opening.evAt = -1; V.opening.evLen = 0; V.opening.nextAt = 0;
+    V.opening.eventS = 12; V.opening.openS = 12; V.opening.cam = 0; V.opening.rollFade = 0; V.opening.evAt = -1; V.opening.evLen = 0; V.opening.nextAt = 0;
     V.breath.mix = 0; V.breath.pitch = Number.isFinite(V.incl) ? V.incl : 50; V.breath.zoom = 1;
     V.dive = 0;
   }
