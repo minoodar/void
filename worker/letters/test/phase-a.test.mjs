@@ -3518,7 +3518,7 @@ await test('visitor: a transferred identity carries its dismissals onto the next
   equal(exported.status, 201, 'the phone exports deliberately, on request');
   assert(/^[0-9a-f]{32}$/.test(exported.data.transfer_code), 'the ticket is a short opaque code');
   assert(exported.data.transfer_code !== phone.visitor_token, 'a ticket is not a credential, so a QR is safe to photograph');
-  equal(exported.data.expires_at - exported.data.server_time, 600, 'and it is minutes-lived by design');
+  equal(exported.data.expires_at - exported.data.server_time, 300, 'and it lives exactly five minutes by design');
 
   const tablet = await issueVisitor(env, '198.51.100.32');
   assert((await deliveredIds(env, tablet.visitor_token)).indexOf(id) >= 0, 'the tablet had never dismissed anything');
@@ -3700,6 +3700,121 @@ await test('visitor: a transfer ticket works once and cannot be guessed, reused 
     'and none of these attempts bound a single extra device');
 });
 
+await test('visitor: a ticket lives exactly five minutes on the server clock, and the expiry edge is exclusive', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.101');
+  const setExpiry = async (code, at) => {
+    env.__raw.prepare('UPDATE signal_visitor_transfers SET expires_at = ? WHERE code_hash = ?')
+      .run(at, await worker.visitorCodeHash(code, TEST_SALT));
+  };
+
+  const first = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(first.status, 201, 'a ticket is issued');
+  equal(first.data.expires_at - first.data.server_time, 300, 'with a lifetime of exactly 300 seconds');
+
+  const second = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(second.status, 201, 'a second ticket is issued');
+  await setExpiry(second.data.transfer_code, Math.floor(Date.now() / 1000) + 299);
+  const nearly = await visitorCall(env, '/signals/visitor/import', { token: phone.visitor_token, body: { transfer_code: second.data.transfer_code } });
+  equal(nearly.status, 200, 'with 299 seconds left it still redeems');
+
+  const third = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(third.status, 201, 'a third ticket is issued');
+  await setExpiry(third.data.transfer_code, Math.floor(Date.now() / 1000));
+  const gone = await visitorCall(env, '/signals/visitor/import', { token: phone.visitor_token, body: { transfer_code: third.data.transfer_code } });
+  equal(gone.status, 400, 'at its expiry second it is refused, because the boundary is exclusive');
+  equal(gone.data.error, 'invalid_transfer', 'and the refusal names nothing about why');
+  const invented = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: 'f'.repeat(32) } });
+  equal(invented.data.error, gone.data.error, 'an expired ticket answers exactly like a code that never existed');
+});
+
+await test('visitor: a replacement retires the previous ticket, and only the hourly budget refuses', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.102');
+  const liveRows = () => tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at);
+
+  const first = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(first.status, 201, 'the first ticket opens');
+  const second = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(second.status, 201, 'a second export is a deliberate replacement, not a refusal');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 2, 'both issuances are recorded as rows');
+  equal(liveRows().length, 1, 'but at most one of them can be redeemed at a time');
+
+  const old = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: first.data.transfer_code } });
+  equal(old.status, 400, 'the replaced code is refused');
+  equal(old.data.error, 'invalid_transfer', 'with the uniform answer, so superseded is indistinguishable from spent');
+  equal(tableRows(env, 'signal_visitors').length, 1, 'and that refusal minted no identity');
+  equal(tableRows(env, 'signal_visitor_credentials').length, 1, 'and bound no device: a retired code never half-delivers');
+
+  const current = await visitorCall(env, '/signals/visitor/import', { token: phone.visitor_token, body: { transfer_code: second.data.transfer_code } });
+  equal(current.status, 200, 'while the replacement still redeems');
+  equal(current.data.identity_id, phone.identity_id, 'onto the identity it was made for');
+  equal(liveRows().length, 0, 'and spending it leaves nothing live behind');
+
+  const third = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(third.status, 201, 'a spent ticket does not block the next export');
+});
+
+await test('visitor: simultaneous exports leave exactly one live ticket', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.103');
+  const answers = [];
+  for (let i = 0; i < 4; i += 1) answers.push(visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token }));
+  const made = await Promise.all(answers);
+  equal(made.map(a => a.status).join(','), '201,201,201,201', 'all four fit the hourly budget');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 4, 'one row per issuance');
+  const live = tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at);
+  equal(live.length, 1, 'however they interleave, exactly one ticket stays redeemable');
+
+  const codes = made.map(a => a.data.transfer_code);
+  const hashes = [];
+  for (const code of codes) hashes.push(await worker.visitorCodeHash(code, TEST_SALT));
+  const survivor = hashes.indexOf(live[0].code_hash);
+  assert(survivor >= 0, 'and the survivor is one of the codes this identity was handed');
+
+  const results = [];
+  for (const code of codes) results.push(await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: code } }));
+  equal(results.filter(r => r.status === 200).length, 1, 'exactly one concurrent outcome binds a device');
+  equal(results[survivor].status, 200, 'and it is the survivor');
+  equal(results.filter(r => r.status === 400 && r.data.error === 'invalid_transfer').length, 3,
+    'the rest answer uniformly, with no clue which was which');
+});
+
+await test('visitor: an export racing an import resolves either way without a partial receiver', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.104');
+  const liveRows = () => tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at);
+
+  // The old code is claimed before the replacement is written: the import wins, and
+  // the export that follows is a normal replacement of an already-spent ticket.
+  const early = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal((await visitorCall(env, '/signals/visitor/import', { token: phone.visitor_token, body: { transfer_code: early.data.transfer_code } })).status, 200,
+    'the old code redeems first');
+  const later = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(later.status, 201, 'and the export still succeeds afterwards');
+  equal(liveRows().length, 1, 'leaving the fresh ticket as the only live one');
+  equal((await visitorCall(env, '/signals/visitor/import', { token: phone.visitor_token, body: { transfer_code: early.data.transfer_code } })).status, 400,
+    'a replay of the old code stays dead');
+
+  // The replacement lands first: the older code is retired under a scanner that is
+  // still holding it, and that scanner must get a whole refusal, not a half-binding.
+  const stale = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  const fresh = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
+  equal(fresh.status, 201, 'the replacement is issued');
+  const visitorsBefore = tableRows(env, 'signal_visitors').length;
+  const credentialsBefore = tableRows(env, 'signal_visitor_credentials').length;
+  const lost = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: stale.data.transfer_code } });
+  equal(lost.status, 400, 'the scanner holding the retired code is refused');
+  equal(lost.data.error, 'invalid_transfer', 'uniformly');
+  equal(tableRows(env, 'signal_visitors').length, visitorsBefore, 'with no identity minted on the way out');
+  equal(tableRows(env, 'signal_visitor_credentials').length, credentialsBefore, 'and no credential bound');
+  const bound = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: fresh.data.transfer_code } });
+  equal(bound.status, 200, 'while the replacement still redeems in full');
+  equal(bound.data.identity_id, phone.identity_id, 'onto the same identity');
+  assert(/^[0-9a-f]{64}$/.test(bound.data.visitor_token), 'and the new handset receives its own credential');
+  equal(tableRows(env, 'signal_visitor_credentials').length, credentialsBefore + 1, 'exactly one device joined');
+});
+
 await test('visitor: the identity row owns the capability, and losing it loses everything that pointed at it', async () => {
   const env = createEnv();
   const id = await announce(env, 'Nightwatch');
@@ -3735,51 +3850,40 @@ await test('visitor: the identity row owns the capability, and losing it loses e
     'the announcement is visible again to that device, because the visitor it belonged to is gone; this is a new anonymous visitor, not a forgotten one');
 });
 
-await test('visitor: export is capped per identity, and spending a ticket makes room', async () => {
+await test('visitor: the hourly budget counts every issuance, and a refusal never touches the live ticket', async () => {
   const env = createEnv();
   const phone = await issueVisitor(env, '198.51.100.91');
-  let open = [];
+  const codes = [];
 
   async function exportTicket(expect, label) {
     const made = await visitorCall(env, '/signals/visitor/export', { token: phone.visitor_token });
     equal(made.status, expect, label);
-    if (made.status === 201) open.push(made.data.transfer_code);
+    if (made.status === 201) codes.push(made.data.transfer_code);
     return made;
-  }
-  async function spendAll() {
-    for (const code of open) {
-      const spent = await visitorCall(env, '/signals/visitor/import', {
-        token: phone.visitor_token, body: { transfer_code: code }
-      });
-      equal(spent.status, 200, 'an identity may spend its own ticket');
-      equal(spent.data.identity_id, phone.identity_id, 'and remains the same visitor afterwards');
-    }
-    open = [];
   }
 
   await exportTicket(201, 'the first ticket opens');
-  await exportTicket(201, 'the second opens');
-  await exportTicket(201, 'the third opens');
-  const fourth = await exportTicket(429, 'a fourth open ticket is refused');
-  equal(fourth.data.error, 'transfer_limit', 'naming the budget rather than a mystery');
-  equal(tableRows(env, 'signal_visitor_transfers').length, 3, 'with nothing half-created behind it');
+  await exportTicket(201, 'each replacement is accepted, because supersede happens server-side');
+  await exportTicket(201, 'the third opens inside the hour');
+  await exportTicket(201, 'the fourth opens inside the hour');
+  await exportTicket(201, 'the fifth opens inside the hour');
+  await exportTicket(201, 'the sixth is the last one the hourly window allows');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 6, 'six rows exist, one per issuance, spent or not');
 
-  await spendAll();
-  await exportTicket(201, 'so spending makes room again: the open count paces, it does not block');
+  const seventh = await exportTicket(429, 'the seventh in the hour is refused');
+  equal(seventh.data.error, 'transfer_limit', 'refusing on the named hourly budget');
+  equal(Number(seventh.data.retry_after), 3600, 'and saying roughly when to come back');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 6, 'with nothing half-created behind it');
 
-  // Four created so far and the window budget is six, counted whether a ticket is
-  // open, spent or retired — which is what stops one identity churning an unlimited
-  // series of ten-minute codes at the sky.
-  for (let i = 0; i < 2; i += 1) {
-    await spendAll();
-    await exportTicket(201, 'ticket ' + (4 + i) + ' still opens inside the hour');
-  }
-  await spendAll();
-  const seventh = await exportTicket(429, 'and the seventh in the hour does not');
-  equal(seventh.data.error, 'transfer_limit', 'refusing on the same named budget');
-  equal(tableRows(env, 'signal_visitor_transfers').length, 6, 'six rows exist, every one of them spent');
+  // The ordering that matters: the refusal must leave the ticket that was already
+  // live untouched, because a visitor who cannot get a new code still has the old one.
+  const stillWorks = await visitorCall(env, '/signals/visitor/import', {
+    token: phone.visitor_token, body: { transfer_code: codes[codes.length - 1] }
+  });
+  equal(stillWorks.status, 200, 'and the refused export left the previous live ticket redeemable');
+  equal(stillWorks.data.identity_id, phone.identity_id, 'onto the same identity');
   equal(tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at).length, 0,
-    'and none of them is still dangling as a live capability');
+    'after which nothing is left dangling as a live capability');
 });
 
 await test('visitor: one network cannot mint identities without limit', async () => {

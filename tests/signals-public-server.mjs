@@ -127,8 +127,7 @@ let assignments = { global: 'p-gold', byCategory: { release: 'p-ice' }, byImport
  * identity per device, dismissals attached to the identity and to nobody else, a
  * ticket that works once — is reproduced exactly, including the caps. */
 const AUTOMATIC = new Set(['auto:golden_folder', 'auto:podcast']);
-const TRANSFER_TTL = 600;
-const TRANSFER_MAX_LIVE = 3;
+const TRANSFER_TTL = 300;
 const TRANSFER_MAX_WINDOW = 6;
 const ISSUE_MAX_WINDOW = 20;
 let visitors = {};   // identity_id -> { created_at, last_seen_at, dismissed: {} }
@@ -182,9 +181,6 @@ function lensOf(identityId) {
 function issueCount(ip) {
   return Object.keys(visitors).filter((id) => visitors[id].issuer === ip && now() - visitors[id].created_at < 3600).length;
 }
-function liveTickets(identityId) {
-  return Object.keys(transfers).filter((c) => transfers[c].identity_id === identityId && !transfers[c].used_at && transfers[c].expires_at > now());
-}
 function recentTickets(identityId) {
   return Object.keys(transfers).filter((c) => transfers[c].identity_id === identityId && now() - transfers[c].created_at < 3600).length;
 }
@@ -217,11 +213,19 @@ function visitorIssue(req, res) {
 function visitorExport(req, res) {
   const identityId = identityOf(req);
   if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
-  if (liveTickets(identityId).length >= TRANSFER_MAX_LIVE || recentTickets(identityId) >= TRANSFER_MAX_WINDOW) {
+  /* Only the hourly budget refuses. A replacement is intentional, so it retires the
+     previous live ticket instead — and only after the new one is certain to exist, so
+     a refused export leaves the old code redeemable, as the Worker does. */
+  if (recentTickets(identityId) >= TRANSFER_MAX_WINDOW) {
     return json(res, 429, { ok: false, error: 'transfer_limit', retry_after: 3600 });
   }
   const code = hex(32);
   transfers[code] = { identity_id: identityId, created_at: now(), expires_at: now() + TRANSFER_TTL, used_at: null };
+  Object.keys(transfers).forEach((c) => {
+    if (c !== code && transfers[c].identity_id === identityId && !transfers[c].used_at && transfers[c].expires_at > now()) {
+      transfers[c].used_at = now();
+    }
+  });
   writes.push({ kind: 'export', identity_id: identityId, code: code });
   return json(res, 201, { ok: true, transfer_code: code, expires_at: transfers[code].expires_at, server_time: now() });
 }

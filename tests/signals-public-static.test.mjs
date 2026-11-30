@@ -648,7 +648,8 @@ function scanAnswers(over) {
         return rules.import === null ? { status: 200, body: IMPORT_MINT.body } : (rules.import || IMPORT_MINT);
       }
       if (/\/signals\/visitor\/export$/.test(u)) {
-        return rules.export || { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000 } };
+        return (typeof rules.export === 'function' ? rules.export() : rules.export) ||
+          { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000 } };
       }
       if (/\/signals\/visitor$/.test(u)) return rules.issue || { status: 201, body: { ok: true, identity_id: ID, visitor_token: TOK } };
       /* An empty sky on purpose: FEED_PAYLOAD is declared further down this file and
@@ -714,6 +715,166 @@ await test('the address a device shows is the address its QR encodes', async () 
   equal(nodeWith(dom, 'vs-transfer__qr')[0].children.length, 1, 'the grid was never placed in the frame');
   const note = nodeWith(dom, 'vs-transfer__note')[0];
   assert(/scan/i.test(note.textContent) && /once/i.test(note.textContent), 'the surface does not say how the code works');
+});
+
+/* ---------------- E3b. the countdown, the expiry and what closing means ----------------
+   The Worker is the authority on a ticket's life: it stamps five minutes from its own
+   clock and refuses anything at or past the expiry second. Everything here is about
+   the surface being honest about that — a device with a wrong clock must still read
+   the true five minutes, a dead code must stop being scannable, and closing must not
+   pretend to do something the server never hears about. */
+
+const TTL_BASE = 1795699000;
+const TTL_ANSWERS = { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: TTL_BASE + 300, server_time: TTL_BASE } };
+const SHARE_WARNING = 'Anyone who scans this and accepts joins this same anonymous record on its device. ' +
+  'Only share it with your own device.';
+
+function clockAt(seconds) { return { now: seconds * 1000 }; }
+
+async function openTransfer(clock, answer) {
+  const page = await loadBoth({
+    stored: { [KEY]: TOK },
+    clock: clock,
+    respond: scanAnswers({ export: answer || TTL_ANSWERS }).respond
+  });
+  const r = await page.P.exportIdentity();
+  await settle();
+  return Object.assign({ r }, page);
+}
+
+const exportsOf = (page) => page.requests.filter((r) => /\/signals\/visitor\/export$/.test(r.url));
+
+await test('the countdown is the server’s five minutes, whatever this device’s clock says', async () => {
+  for (const skewMs of [-600000, 0, 600000, 86400000]) {
+    const page = await openTransfer({ now: TTL_BASE * 1000 + skewMs });
+    equal(page.r.ok, true, 'the export did not reach the surface at skew ' + skewMs);
+    const count = nodeWith(page.dom, 'vs-transfer__countdown')[0];
+    assert(!!count, 'no countdown was painted at skew ' + skewMs);
+    equal(count.textContent, 'Expires in 5:00', 'the countdown read this device’s clock at skew ' + skewMs);
+    equal(count.getAttribute('aria-hidden'), 'true', 'the countdown is exposed as a live region');
+    assert(!nodeWith(page.dom, 'vs-transfer')[0].getAttribute('aria-live'), 'the dialog announces every second');
+    equal(page.transferTimers().length, 1, 'expected one countdown timer at skew ' + skewMs);
+    page.P.stop();
+    equal(page.transferTimers().length, 0, 'stop() left a countdown timer armed');
+  }
+});
+
+await test('the surface carries the sharing warning, the honest close, and the replacement notice', async () => {
+  const page = await openTransfer(clockAt(TTL_BASE));
+  const dlg = nodeWith(page.dom, 'vs-transfer')[0];
+  equal(dlg.getAttribute('aria-labelledby'), 'vs-transfer-title', 'the dialog is not labelled by its title');
+  const title = nodeWith(page.dom, 'vs-transfer__title')[0];
+  equal(title.id, 'vs-transfer-title', 'the labelled title has no id to point at');
+  const warn = nodeWith(page.dom, 'vs-transfer__warn')[0];
+  assert(!!warn, 'no sharing warning was painted');
+  equal(warn.textContent, SHARE_WARNING, 'the sharing warning is not the approved sentence');
+  const note = nodeWith(page.dom, 'vs-transfer__note')[0];
+  assert(/five minutes/.test(note.textContent), 'the note does not say how long the code lives');
+  assert(/does not cancel/i.test(note.textContent), 'the note does not say closing leaves the code alive');
+  assert(/another one cancels it/i.test(note.textContent), 'the note does not say a replacement retires this code');
+  page.P.stop();
+});
+
+await test('an expired code removes its picture and address, and offers a fresh one', async () => {
+  const clock = clockAt(TTL_BASE);
+  const page = await openTransfer(clock);
+  const count = nodeWith(page.dom, 'vs-transfer__countdown')[0];
+  const tick = page.transferTimers()[0].fn;
+  clock.now += 120000;
+  tick();
+  equal(count.textContent, 'Expires in 3:00', 'the countdown did not follow the clock: ' + count.textContent);
+  clock.now += 179000;
+  tick();
+  equal(count.textContent, 'Expires in 0:01', 'the last second was not counted');
+  clock.now += 1000;
+  tick();
+  assert(nodeWith(page.dom, 'vs-transfer__qr')[0].parentNode === null, 'the QR survived expiry');
+  assert(nodeWith(page.dom, 'vs-transfer__code')[0].parentNode === null, 'the scannable address survived expiry');
+  equal(nodeWith(page.dom, 'vs-transfer__title')[0].textContent, 'That code expired', 'the surface still looks usable');
+  equal(count.textContent, '', 'a countdown was painted after expiry');
+  equal(nodeWith(page.dom, 'vs-transfer__warn')[0].textContent, '', 'the warning outlived the code it describes');
+  equal(nodeWith(page.dom, 'vs-transfer__again')[0].textContent, 'Make a new code', 'no re-issue action was offered');
+  equal(page.transferTimers().length, 0, 'the dead countdown kept ticking');
+
+  const again = await page.P.exportIdentity();
+  await settle();
+  equal(again.ok, true, 'the re-issue did not reach the surface');
+  equal(exportsOf(page).length, 2, 'the expired ticket was reused instead of asking for a new one');
+  equal(nodeWith(page.dom, 'vs-transfer__countdown').slice(-1)[0].textContent, 'Expires in 5:00',
+    'the replacement did not start a fresh five minutes');
+  equal(page.transferTimers().length, 1, 'the replacement left a duplicate countdown timer');
+  page.P.stop();
+});
+
+await test('closing neither revokes the ticket nor leaves a timer, and re-showing keeps what is left', async () => {
+  const clock = clockAt(TTL_BASE);
+  const page = await openTransfer(clock);
+  const before = page.requests.filter((r) => /\/signals\/visitor\/(revoke|import)/.test(r.url)).length;
+  clock.now += 60000;
+  page.transferTimers()[0].fn();
+  const reshow = await page.P.exportIdentity();
+  await settle();
+  equal(reshow.ok, true, 'the open surface could not be re-shown');
+  equal(nodeWith(page.dom, 'vs-transfer__countdown').slice(-1)[0].textContent, 'Expires in 4:00',
+    're-showing an open surface restarted its five minutes');
+  equal(exportsOf(page).length, 1, 're-showing an open surface minted a new ticket');
+  click(nodeWith(page.dom, 'vs-transfer__close').slice(-1)[0]);
+  assert(nodeWith(page.dom, 'vs-transfer')[0].parentNode === null, 'the dialog was left open');
+  equal(page.transferTimers().length, 0, 'the countdown kept running after close');
+  equal(page.requests.filter((r) => /\/signals\/visitor\/(revoke|import)/.test(r.url)).length, before,
+    'closing called the server, which would have made it a revocation');
+
+  const again = await page.P.exportIdentity();
+  await settle();
+  equal(again.ok, true, 'the still-live code could not be shown again');
+  equal(exportsOf(page).length, 1, 're-opening after close minted a replacement, cancelling the code the visitor kept');
+  equal(nodeWith(page.dom, 'vs-transfer__countdown')[0].textContent, 'Expires in 4:00',
+    'the reopened countdown started over instead of showing what was left');
+  equal(page.transferTimers().length, 1, 'the reopened surface has a duplicate countdown timer');
+
+  clock.now += 240000;
+  page.transferTimers()[0].fn();
+  assert(nodeWith(page.dom, 'vs-transfer__code').slice(-1)[0].parentNode === null, 'the address survived its real expiry');
+  const third = await page.P.exportIdentity();
+  await settle();
+  equal(third.ok, true, 'no code could be made after the old one expired');
+  equal(exportsOf(page).length, 2, 'an expired code was reused instead of replaced');
+  page.P.stop();
+});
+
+await test('a refused replacement keeps the live surface and says the code still works', async () => {
+  let attempts = 0;
+  const page = await openTransfer(clockAt(TTL_BASE), () => {
+    attempts += 1;
+    return attempts === 1 ? TTL_ANSWERS : { status: 429, body: { ok: false, error: 'transfer_limit', retry_after: 3600 } };
+  });
+  const code = nodeWith(page.dom, 'vs-transfer__code')[0];
+  const shown = code.textContent;
+  const refused = await page.P.exportIdentity(true);
+  await settle();
+  equal(refused.ok, false, 'the refused replacement read as a success');
+  equal(exportsOf(page).length, 2, 'the replacement was not actually attempted');
+  assert(nodeWith(page.dom, 'vs-transfer__qr')[0].parentNode !== null, 'the refused mint tore down the QR');
+  assert(nodeWith(page.dom, 'vs-transfer__code')[0].parentNode !== null, 'the refused mint tore down the address');
+  equal(nodeWith(page.dom, 'vs-transfer__code')[0].textContent, shown, 'the surface now shows something other than the live code');
+  equal(nodeWith(page.dom, 'vs-transfer__title')[0].textContent, 'That code still works', 'the refusal was not explained honestly');
+  assert(/last hour/.test(nodeWith(page.dom, 'vs-transfer__note')[0].textContent), 'the refusal did not name the budget');
+  equal(nodeWith(page.dom, 'vs-transfer__warn')[0].textContent, SHARE_WARNING, 'the sharing warning vanished from a still-live code');
+  equal(page.transferTimers().length, 1, 'the refusal left a wrong number of countdown timers');
+  page.P.stop();
+});
+
+await test('a response without a server stamp stays scannable but never invents a countdown', async () => {
+  const page = await openTransfer(clockAt(TTL_BASE),
+    { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: TTL_BASE + 300 } });
+  equal(page.r.ok, true, 'the export did not reach the surface');
+  assert(nodeWith(page.dom, 'vs-transfer__qr').slice(-1)[0].parentNode !== null, 'the QR was dropped for missing metadata');
+  equal(nodeWith(page.dom, 'vs-transfer__code').slice(-1)[0].textContent, 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    'the address was dropped for missing metadata');
+  equal(nodeWith(page.dom, 'vs-transfer__countdown')[0].textContent, '', 'a countdown was invented without a server stamp');
+  equal(page.transferTimers().length, 0, 'a countdown timer was armed without a server stamp');
+  assert(nodeWith(page.dom, 'vs-transfer__warn')[0].textContent === SHARE_WARNING, 'the warning depends on metadata it should not');
+  page.P.stop();
 });
 
 await test('a scanned address spends the ticket before the first read and leaves no trace', async () => {
@@ -1281,12 +1442,33 @@ async function loadBoth(opts) {
     dom.body.appendChild(musicRoot);
     dom.document.getElementById = (id) => (id === 'void-music-root' ? musicRoot : null);
   }
+  /* A page with a controllable clock can hold the transfer countdown still long enough
+     to read it, and fire its ticks on demand. Pages without one keep the stub timers
+     the rest of this file was written against. */
+  const timers = new Map();
+  const timerLog = { armed: [], cleared: [] };
+  let timerSeq = 0;
+  function armTimer(kind) {
+    return function (fn, ms) {
+      const id = kind + (++timerSeq);
+      timers.set(id, { fn: fn, ms: ms });
+      timerLog.armed.push({ id: id, ms: ms });
+      return id;
+    };
+  }
+  function disarmTimer(id) {
+    timers.delete(id);
+    timerLog.cleared.push(id);
+  }
   const env = {
     console, URL, TextEncoder,
     /* The layer arms a 90 s poll and per-message expiry timers; a vm context
        shares the host event loop, so real timers here would keep the suite
        alive for hours. Nothing under test depends on a timer firing. */
-    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    setTimeout: want.clock ? armTimer('t') : () => 0,
+    clearTimeout: want.clock ? disarmTimer : () => {},
+    setInterval: want.clock ? armTimer('i') : () => 0,
+    clearInterval: want.clock ? disarmTimer : () => {},
     fetch: (url, init) => {
       calls.push(String(url));
       requests.push({ url: String(url), init: init || {} });
@@ -1356,6 +1538,13 @@ async function loadBoth(opts) {
     };
   }
   if (want.qrcode) env.qrcode = want.qrcode;
+  if (want.clock) {
+    const clock = want.clock;
+    const HostDate = Date;
+    env.Date = class extends HostDate {
+      static now() { return clock.now; }
+    };
+  }
   env.window = env;
   env.globalThis = env;
   vm.createContext(env);
@@ -1364,6 +1553,8 @@ async function loadBoth(opts) {
   await env.VoidSignalsPublic.refresh();
   return {
     env, dom, musicRoot, observers, P: env.VoidSignalsPublic, calls, requests, history, states, local,
+    timers, timerLog,
+    transferTimers: () => Array.from(timers.values()).filter((t) => t.ms === 1000),
     fire: () => observers.forEach((o) => { if (o.active) o.cb([]); }),
     fireWindow: (ev, detail) => (winListeners[ev] || []).slice()
       .forEach((fn) => fn(detail || { type: ev, target: env, preventDefault() {}, stopPropagation() {} }))
