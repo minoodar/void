@@ -1,18 +1,28 @@
 /* ======================================================================
-   Void — the anonymous identity entry, under the fullscreen control.
+   Void — the anonymous identity coin, tucked under the fullscreen control.
 
-   One 44×44 glass button in the same top-right column as .vm-corner
-   (fullscreen is the first button there, at top 14 / right 14), one
-   panel under it, one small surface for a pasted code. The transfer
-   surfaces themselves are void-signals-public's own dialogs; nothing
-   here draws a second QR.
+   A 44×44 glass coin in the same top-right column as .vm-corner (fullscreen
+   is the first button there, at top 14 / right 14). At rest the coin is not
+   drawn at all: what shows is a small warm crescent, the same moon that will
+   become the Cosmic Compass. One panel under the coin, one small surface for
+   a pasted code. The transfer surfaces themselves are void-signals-public's
+   own dialogs; nothing here draws a second QR.
 
    The floor is Chromium 70 (Android TV): no inset, no flex gap, no :has().
    The first declaration in each pair is the old-engine value; the second
    is the safe-area-aware one where max()/env() are understood.
    ====================================================================== */
 
-#void-identity-entry {
+:root {
+    --void-crescent-gold: #c9aa72;
+}
+
+
+/* The stack is the fixed 44×44 slot, sitting 8 px under the fullscreen disc. It
+   is never a target and paints nothing itself; the control inside owns the
+   whole slot. Overflow stays hidden, so nothing decorative can ever spill into
+   the fullscreen coin above. */
+#void-identity-stack {
     position: fixed;
     top: 66px; /* 14 + 44 + 8 */
     top: calc(max(14px, env(safe-area-inset-top, 0px)) + 52px);
@@ -21,56 +31,157 @@
     box-sizing: border-box;
     width: 44px;
     height: 44px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1105;
+    transition: opacity .5s ease;
+}
+/* Inside the Galaxy the container rule pins children to z-index 2; the ID below
+   is the same shape and outranks it, so the coin stays above the star layer
+   (which is appended after us and would otherwise paint over the disc). The base
+   value already covers the <body> fallback, where the star layer is 950. */
+#void-music-root > #void-identity-stack {
+    z-index: 1105;
+}
+/* The peel starts on the fullscreen disc, so a vertical drag begun there has to
+   stay a pointer stream instead of being taken as a scroll (which arrives as a
+   pointercancel before the threshold). Scoped to that one 44×44 control with an
+   ID-level selector, beating .vm-btn's touch-action:manipulation; the rest of the
+   page keeps its own gestures. A tap still activates the button. */
+#void-music-root .vm-fs {
+    touch-action: none;
+}
+
+/* The control owns the whole 44×44 slot and paints none of it: at rest there is
+   no disc, no rim, no background — the moon below is the only visible mark. */
+#void-identity-entry {
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
     padding: 0;
+    border: 0;
+    /* Keeps the keyboard hairline round (it follows the button's own radius);
+       the glass disc is painted by ::before. */
+    border-radius: 50%;
+    background: none;
+    color: rgba(235, 240, 245, .82);
+    cursor: pointer;
+    /* The Galaxy container and the slot are both pointer-events:none; a control
+       claims its own input. */
+    pointer-events: auto;
+    -webkit-tap-highlight-color: transparent;
+    transition: color .2s ease, opacity .25s ease;
+}
+/* The glass disc, painted only once the coin is revealed. It lives on a pseudo-
+   element so it can fade in under the compass instead of popping, and it never
+   takes input. */
+#void-identity-entry::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
     border: 1px solid rgba(235, 240, 245, .18);
     border-radius: 50%;
     background:
         linear-gradient(180deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .03) 55%, rgba(255, 255, 255, .02)),
         rgba(var(--vg-tint, 10, 14, 21), .44);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 4px 14px rgba(0, 0, 0, .3);
-    color: rgba(235, 240, 245, .82);
-    cursor: pointer;
-    /* The Galaxy container is pointer-events:none; a control claims its own input. */
-    pointer-events: auto;
-    -webkit-tap-highlight-color: transparent;
-    z-index: 1105;
-    transition: opacity .5s ease, border-color .25s ease, color .25s ease;
+    opacity: 0;
+    z-index: 0;
+    pointer-events: none;
+    transition: opacity .2s ease;
 }
-/* Inside the Galaxy the container rule pins children to z-index 2; the ID below
-   is the same shape and outranks it, so the entry stays above the star layer
-   (which is appended after us and would otherwise paint over the disc). The base
-   value already covers the <body> fallback, where the star layer is 950. */
-#void-music-root > #void-identity-entry {
-    z-index: 1105;
+.vid-stack.is-peeled #void-identity-entry::before,
+.vid-stack.is-panel-open #void-identity-entry::before {
+    opacity: 1;
 }
-#void-identity-entry:hover {
-    border-color: rgba(246, 200, 106, .5);
-    color: #ffe3a8;
+.vid-stack.is-peeled #void-identity-entry::before {
+    border-color: rgba(246, 200, 106, .42);
 }
-#void-identity-entry:focus {
-    outline: 1px solid rgba(246, 200, 106, .8);
-    outline-offset: 3px;
+
+/* The moon. A 30×12.5 box centred in the slot; the path inside spans about
+   26 px, its tapered tips sit high and its belly dips low, so it reads as a
+   relaxed smile rather than the edge of a circle. Its own champagne tone is
+   faint enough to stay glass in the Void: no glow, no shadow, no outline. */
+.vid-crescent {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 30px;
+    height: 12.5px;
+    margin: -6.25px 0 0 -15px;
+    overflow: visible;
+    opacity: 0;
+    transform: scale(.9);
+    transition: opacity .2s ease-out, transform .2s ease-out;
 }
-#void-identity-entry[aria-expanded="true"] {
-    border-color: rgba(246, 200, 106, .6);
-    color: #ffe3a8;
+.vid-crescent path {
+    fill: var(--void-crescent-gold, #c9aa72);
 }
+.vid-stack.is-rest .vid-crescent,
+.vid-stack.is-interacting .vid-crescent {
+    opacity: .55;
+    transform: scale(1);
+}
+.vid-stack.is-rest #void-identity-entry:hover .vid-crescent {
+    opacity: .72;
+}
+/* The compass fades in as the moon fades out; the scale is one breath, with no
+   bounce or overshoot. */
 #void-identity-entry .vid-glyph {
+    position: relative;
+    z-index: 1;
     display: block;
     width: 22px;
     height: 22px;
     margin: 10px auto 0 auto;
+    opacity: 0;
+    transform: scale(.9);
+    transform-origin: 50% 50%;
+    transition: opacity .2s ease-out, transform .2s ease-out;
 }
-/* Music mode fades .vm-corner as one block; this button sits in the same column
+.vid-stack.is-peeled #void-identity-entry .vid-glyph,
+.vid-stack.is-panel-open #void-identity-entry .vid-glyph {
+    opacity: 1;
+    transform: scale(1);
+}
+#void-identity-entry:hover {
+    color: #ffe3a8;
+}
+/* A thin, quiet ring on the dark glass just inside the rim: enough contrast to
+   be seen in a keyboard walk, never a gold halo, and never mistaken for the
+   peeled rim it sits beside. Focus never rests on colour alone. */
+#void-identity-entry:focus {
+    outline: 1px solid rgba(255, 233, 184, .58);
+    outline-offset: -5px;
+}
+#void-identity-entry[aria-expanded="true"] {
+    color: #ffe3a8;
+}
+#void-identity-entry[aria-expanded="true"]::before {
+    border-color: rgba(246, 200, 106, .6);
+}
+/* Music mode fades .vm-corner as one block; this stack sits in the same column
    and would otherwise be the one control left over a song. Same window, same
-   fade, and unusable while veiled. Deep selector so it beats the ID rule above. */
+   fade, and unusable while veiled. The coin needs its own rule: a child with
+   pointer-events:auto stays hittable inside a parent set to none, and an
+   invisible control must not answer clicks. Deep selector so it beats the ID
+   rule above. */
+#void-music-root.is-quiet #void-identity-stack,
 #void-music-root.is-quiet #void-identity-entry,
 #void-music-root.is-quiet .vid-panel {
     opacity: 0;
     pointer-events: none;
 }
-/* The artwork preview hides the whole corner, fullscreen included; the entry
-   under it goes with the column rather than floating over the cover. */
+/* The artwork preview hides the whole corner, fullscreen included; the coin under
+   it goes with the column rather than floating over the cover. */
+#void-music-root.is-art-live #void-identity-stack,
 #void-music-root.is-art-live #void-identity-entry {
     opacity: 0;
     pointer-events: none;
@@ -328,14 +439,51 @@ dialog.vid-connect::backdrop {
     }
 }
 
+/* When the site rail folds into its compact top-left strip (same conditions the
+   rail itself uses in index.html), the panel's usual top edge would sit across
+   the quill at the column's foot. The strip ends 136px down from the top, so the
+   panel starts just below it and spans the screen between that strip and the
+   music opener anchored at the bottom — still opening inward from the coin,
+   with no dock control under it and no hidden action. The height budget is the
+   strip's foot to the opener's head with a small clearance at each end; a rare
+   long error line may scroll on its own, but the two actions stay above it. */
+@media (max-width: 520px) and (max-height: 653px) {
+    .vid-panel {
+        top: calc(max(4px, env(safe-area-inset-top, 0px)) + 136px);
+        right: 8px;
+        right: max(8px, env(safe-area-inset-right, 0px));
+        left: 8px;
+        left: max(8px, env(safe-area-inset-left, 0px));
+        width: auto;
+        max-width: none;
+        max-height: calc(100vh - 273px);
+        padding: 10px 12px 8px 12px;
+    }
+    /* Tighter rhythm so both actions, their hints, a two-line status and the
+       note fit between the strip and the music opener without an internal
+       scroll at the smallest phones. */
+    .vid-panel__close { padding: 3px 8px; }
+    .vid-panel__state { margin: 3px 0 6px 0; line-height: 1.45; }
+    .vid-status { margin: 0 0 6px 0; font-size: 11.5px; line-height: 1.4; }
+    .vid-act { margin: 0 0 6px 0; padding: 8px 10px; }
+    .vid-act__hint { line-height: 1.3; }
+    .vid-panel__note { margin-top: 4px; line-height: 1.45; }
+}
+
 /* ---- stillness ---- */
 
 @media (prefers-reduced-motion: reduce) {
+    #void-identity-stack,
     #void-identity-entry,
+    #void-identity-entry::before,
+    .vid-crescent,
+    .vid-glyph,
     .vid-panel {
         transition: none !important;
     }
-    .vid-panel {
+    .vid-panel,
+    .vid-crescent,
+    .vid-glyph {
         transform: none;
     }
 }

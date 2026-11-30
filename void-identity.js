@@ -1,18 +1,25 @@
 /* ======================================================================
-   Void — anonymous identity entry.
+   Void — anonymous identity entry, as a second coin under Fullscreen.
 
-   One glass button in the fullscreen column (void-identity.css puts it at
-   right 14, 8px under the fullscreen control) and two actions: show this
-   device's transfer code, or take a code from another device.
+   A 44×44 coin in the top-right column, 8 px under the fullscreen control.
+   At rest only a small warm crescent is drawn — the moon, not a disc edge —
+   and a downward peel from the fullscreen coin, a tap on that crescent, or
+   ArrowDown from fullscreen reveals the Cosmic Compass. A second activation
+   opens the panel, and the panel's two actions are the only things that ever
+   touch an identity.
 
-   Everything that touches an identity is delegated to the public Signals
-   layer (window.VoidSignalsPublic): exportIdentity() mints the one-time
-   ticket and draws the QR, and connectDevice() runs the consent-safe
-   receiveTransfer() flow, which asks before replacing an identity that
-   already exists here. This file never reads the visitor token, never
-   writes storage, and never calls the consent-bypassing import path.
+   Everything identity-related is delegated to the public Signals layer
+   (window.VoidSignalsPublic): exportIdentity() mints the one-time ticket and
+   draws the QR, and connectDevice() runs the consent-safe receiveTransfer()
+   flow, which asks before replacing an identity that already exists here.
+   This file never reads the visitor token, never writes storage, and never
+   calls the consent-bypassing import path.
 
-   Frontend only: no Worker, no API contract, no identity storage.
+   The gesture state machine has one authoritative variable (`state`) and one
+   short-lived recognition object (`gesture`). Reveal, tuck and dismissal are
+   always the same transition, so no input can move two states at once.
+   Pointer Events are feature-detected: a D-Pad-only device (Android TV,
+   Chromium 70) gets the keyboard route and never needs them.
    ====================================================================== */
 (function () {
   'use strict';
@@ -22,10 +29,27 @@
   var CODE_RE = /^[0-9a-f]{32}$/;
   var CHIP_ID = 'void-identity-entry';
   var PANEL_ID = 'void-identity-panel';
+  var STACK_ID = 'void-identity-stack';
+  var FS_SEL = '.vm-fs';
 
-  var chip, panel, stateLine, statusLine, showBtn, connectBtn;
+  /* The revealed box is the approved geometry (44×44, 8 px under fullscreen).
+     The peel is recognised by travel alone: PEEL_SLOPE px down, dominating the
+     horizontal. */
+  var PEEL_SLOPE = 22;
+  var CLICK_SWALLOW_MS = 700;
+
+  var stack, chip, panel, stateLine, statusLine, showBtn, connectBtn;
   var connectDlg, connectInput, connectError, connectGo, connectCancel;
   var busy = false;
+  var state = 'rest';
+  var gesture = null;
+  var pressState = null;
+  /* Whether the press already moved the coin. The focus a pointerdown causes
+     also reveals it, so the state alone cannot tell one physical input from
+     two — this can. */
+  var pressUsed = false;
+  var lastTouchAt = -1e4;
+  var swallowTimer = 0;
 
   /* ---------------- tickets ---------------- */
 
@@ -90,13 +114,48 @@
     return 'The code could not be made. Nothing changed; try again.';
   }
 
+  /* ---------------- the state machine ---------------- */
+
+  /* One transition per call, one authoritative variable. `interacting` is not a
+     state a visitor can be left in: it exists only while a pointer press that
+     began on the fullscreen coin is still alive, and clearGesture() always ends
+     it. A release below the threshold, a cancellation or a lost capture all
+     return it to rest. */
+  function setState(next) {
+    if (state === next) return false;
+    state = next;
+    if (stack) {
+      stack.classList.remove('is-rest', 'is-interacting', 'is-peeled', 'is-panel-open');
+      stack.classList.add('is-' + state);
+    }
+    if (chip) {
+      chip.setAttribute('data-state', state);
+      chip.setAttribute('aria-expanded', state === 'panel-open' ? 'true' : 'false');
+    }
+    return true;
+  }
+
+  function fsButton() {
+    return doc.querySelector(FS_SEL);
+  }
+
+  function focusChip() {
+    if (chip && chip.focus) { try { chip.focus(); } catch (e) {} }
+  }
+
+  function focusFs() {
+    var fs = fsButton();
+    if (fs && fs.focus) { try { fs.focus(); } catch (e) {} }
+  }
+
   /* ---------------- panel ---------------- */
 
   function openPanel() {
-    if (!panel || !panel.hidden) return;
+    if (!panel) return;
+    if (!panel.hidden) return;
     panel.hidden = false;
     refreshState();
-    chip.setAttribute('aria-expanded', 'true');
+    setState('panel-open');
     /* One frame so the transition runs from the closed state. */
     requestAnimationFrame(function () {
       requestAnimationFrame(function () { panel.classList.add('is-open'); });
@@ -105,17 +164,36 @@
     if (first && first.focus) first.focus();
   }
 
+  /* Closing the panel never tucks the coin: the visitor is left looking at the
+     revealed control, which is where their attention already is. */
   function closePanel(restoreFocus) {
     if (!panel || panel.hidden) return;
     panel.classList.remove('is-open');
     panel.hidden = true;
-    chip.setAttribute('aria-expanded', 'false');
-    if (restoreFocus !== false && chip && chip.focus) chip.focus();
+    setState('peeled');
+    if (restoreFocus !== false) focusChip();
   }
 
-  function togglePanel() {
-    if (panel && !panel.hidden) closePanel();
-    else openPanel();
+  /* The single activation ladder: crescent → revealed coin → panel. A pointer
+     press on the tucked coin also moves focus to it, and that focus reveals it,
+     so the click is judged against the state the visitor actually pressed. One
+     press may move one rung: the flag says whether this press has spoken, so a
+     touch pair followed by its synthetic mouse click, or a second click event
+     for any other reason, cannot travel two rungs at once. A keyboard
+     activation arrives with no pointer detail and is its own input. */
+  function activateChip(ev) {
+    var pressed;
+    if (ev && ev.detail === 0) { pressState = null; pressUsed = false; }
+    pressed = pressState;
+    if (pressUsed) return;
+    pressUsed = true;
+    if (pressed === 'rest' || state === 'rest') {
+      setState('peeled');
+      focusChip();
+      return;
+    }
+    if (state === 'peeled') { openPanel(); return; }
+    if (state === 'panel-open') { closePanel(true); }
   }
 
   /* ---------------- show a transfer code ---------------- */
@@ -186,7 +264,7 @@
       connectDlg.removeAttribute('open');
     }
     if (panel && !panel.hidden && connectBtn && connectBtn.focus) connectBtn.focus();
-    else if (chip && chip.focus) chip.focus();
+    else focusChip();
   }
 
   function submitConnect() {
@@ -232,35 +310,202 @@
     });
   }
 
+  /* ---------------- the downward peel ---------------- */
+
+  /* The gesture starts on the fullscreen coin and is recognised only from a real
+     downward drag: at least PEEL_SLOPE px of vertical travel, dominating the
+     horizontal. A normal click never reaches the threshold, so fullscreen keeps
+     toggling fullscreen. Once crossed, the gesture is consumed and the click that
+     the browser is about to deliver is swallowed at document capture — which is
+     the only place that runs before the button's own handler. */
+  function onFsPointerDown(fs, ev) {
+    if (gesture || state === 'panel-open') return;
+    if (ev.button || ev.isPrimary === false) return;
+    gesture = { id: ev.pointerId, x: ev.x, y: ev.y, node: fs };
+    /* A press on the disc is an interaction even before it travels: the coin
+       stays tucked, but the machine now knows a gesture is in flight, so a
+       cancellation is distinguishable from the visitor never having pressed. */
+    if (state === 'rest') setState('interacting');
+    /* Capture is asked for because it keeps the coin's own move stream intact
+       when the finger leaves the disc, and it stops hover flicker on the way
+       down. It is not relied on: the move and end listeners sit on the
+       document, so a gesture is never left half-recognised if the engine
+       declines the capture. */
+    try { fs.setPointerCapture(gesture.id); } catch (e) {}
+    doc.addEventListener('pointermove', onFsPointerMove);
+    doc.addEventListener('pointerup', onFsPointerEnd);
+    doc.addEventListener('pointercancel', onFsPointerEnd);
+    doc.addEventListener('lostpointercapture', onFsPointerEnd);
+  }
+
+  function crosses(gestureAt) {
+    var dy = gestureAt.y - gesture.y, dx = gestureAt.x - gesture.x;
+    return dy >= PEEL_SLOPE && dy > Math.abs(dx);
+  }
+
+  function onFsPointerMove(ev) {
+    if (!gesture || ev.pointerId !== gesture.id) return;
+    if (state !== 'rest' && state !== 'interacting') return;
+    if (crosses(ev)) {
+      gesture.consumed = true;
+      setState('peeled');
+    }
+  }
+
+  function onFsPointerEnd(ev) {
+    if (!gesture || (ev && ev.pointerId !== undefined && ev.pointerId !== gesture.id)) return;
+    /* Cancellation and a lost capture are the platform taking the gesture away,
+       not the visitor completing it. The coin goes back to rest even if the
+       pointer had already crossed the threshold. */
+    if (ev && (ev.type === 'pointercancel' || ev.type === 'lostpointercapture')) {
+      clearGesture();
+      return;
+    }
+    /* A fast drag can have its last move merged into the up event by the input
+       pipeline, so the release position is measured too: a real 22 px pull peels
+       whether or not the engine delivered the frame that crossed it. */
+    if (ev && (state === 'rest' || state === 'interacting') && crosses(ev)) {
+      gesture.consumed = true;
+      setState('peeled');
+    }
+    var consumed = gesture.consumed === true;
+    clearGesture();
+    if (consumed) armClickSwallow();
+  }
+
+  function clearGesture() {
+    var g = gesture;
+    gesture = null;
+    doc.removeEventListener('pointermove', onFsPointerMove);
+    doc.removeEventListener('pointerup', onFsPointerEnd);
+    doc.removeEventListener('pointercancel', onFsPointerEnd);
+    doc.removeEventListener('lostpointercapture', onFsPointerEnd);
+    /* A gesture that ends without a peel (short release, cancellation, a lost
+       capture, the window losing focus) never leaves the machine half-open. */
+    if (state === 'interacting') setState('rest');
+    if (!g || !g.node) return;
+    try {
+      if (g.node.hasPointerCapture && g.node.hasPointerCapture(g.id)) g.node.releasePointerCapture(g.id);
+    } catch (e) {}
+  }
+
+  function armClickSwallow() {
+    doc.addEventListener('click', swallowClick, true);
+    if (swallowTimer) clearTimeout(swallowTimer);
+    /* The click either arrives or it does not; either way the listener is gone
+       within a second, so nothing can be swallowed later by mistake. */
+    swallowTimer = setTimeout(function () {
+      swallowTimer = 0;
+      doc.removeEventListener('click', swallowClick, true);
+    }, CLICK_SWALLOW_MS);
+  }
+
+  function swallowClick(ev) {
+    if (swallowTimer) { clearTimeout(swallowTimer); swallowTimer = 0; }
+    doc.removeEventListener('click', swallowClick, true);
+    ev.stopPropagation();
+    if (ev.cancelable) ev.preventDefault();
+  }
+
+  function onCoinPointerDown(ev) {
+    var t = ev.target, fs;
+    if (ev.pointerType === 'touch' || ev.pointerType === 'pen') lastTouchAt = Date.now();
+    /* A mouse pointerdown that trails a touch by less than the swallow window
+       belongs to the same physical press, so the press already recorded keeps
+       its meaning and the coin does not move twice. */
+    if (ev.pointerType !== 'mouse' || Date.now() - lastTouchAt >= CLICK_SWALLOW_MS) {
+      pressUsed = false;
+      /* Which surface the visitor pressed decides what the following click means,
+         recorded before any focus movement can change the state under it. */
+      pressState = (t && stack.contains(t)) ? state : null;
+      if (global.PointerEvent && t && t.closest) {
+        fs = t.closest(FS_SEL);
+        if (fs) onFsPointerDown(fs, ev);
+      }
+    }
+    onOutside(ev);
+  }
+
   /* ---------------- building ---------------- */
+
+  /* The rest moon: one filled path, no ring, no mask, no disc. The tips ride
+     high and the belly dips low, so the mark smiles instead of reading as the
+     edge of a hidden circle. */
+  function buildCrescent() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = doc.createElementNS(NS, 'svg');
+    var path = doc.createElementNS(NS, 'path');
+    svg.setAttribute('class', 'vid-crescent');
+    svg.setAttribute('viewBox', '0 0 48 20');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    path.setAttribute('d', 'M3 5 C9 17, 27 19.5, 45 4.6 C34 13, 12.5 13.4, 3 5 Z');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /* Cosmic Compass: one fine ring, four cardinal ticks, one central node. No
+     letters, no star, no drawing-tool shape, and the same emblem in every state. */
+  function buildGlyph() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = doc.createElementNS(NS, 'svg');
+    var parts = [
+      ['circle', { cx: '12', cy: '12', r: '9.2' }, { fill: 'none', 'stroke-width': '1' }],
+      ['line', { x1: '12', y1: '4.6', x2: '12', y2: '8.1' }, { 'stroke-width': '1.1' }],
+      ['line', { x1: '12', y1: '15.9', x2: '12', y2: '19.4' }, { 'stroke-width': '1.1' }],
+      ['line', { x1: '4.6', y1: '12', x2: '8.1', y2: '12' }, { 'stroke-width': '1.1' }],
+      ['line', { x1: '15.9', y1: '12', x2: '19.4', y2: '12' }, { 'stroke-width': '1.1' }],
+      ['circle', { cx: '12', cy: '12', r: '1.8' }, { fill: 'currentColor' }]
+    ];
+    svg.setAttribute('class', 'vid-glyph');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    parts.forEach(function (p) {
+      var n = doc.createElementNS(NS, p[0]), k;
+      for (k in p[1]) n.setAttribute(k, p[1][k]);
+      for (k in p[2]) n.setAttribute(k, p[2][k]);
+      if (p[0] !== 'circle' || p[1].r !== '1.8') n.setAttribute('stroke', 'currentColor');
+      n.setAttribute('stroke-linecap', 'round');
+      svg.appendChild(n);
+    });
+    return svg;
+  }
 
   function buildChip() {
     var btn = doc.createElement('button');
-    var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    var a = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    var b = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
     btn.id = CHIP_ID;
     btn.type = 'button';
+    btn.className = 'vid-coin';
     btn.setAttribute('aria-label', 'Anonymous identity');
     btn.setAttribute('aria-haspopup', 'dialog');
     btn.setAttribute('aria-expanded', 'false');
     btn.setAttribute('aria-controls', PANEL_ID);
     btn.setAttribute('data-void-signals-avoid', '');
+    btn.setAttribute('data-state', state);
     btn.title = 'Anonymous identity';
-    svg.setAttribute('class', 'vid-glyph');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    a.setAttribute('cx', '9'); a.setAttribute('cy', '12'); a.setAttribute('r', '5.2');
-    a.setAttribute('fill', 'none'); a.setAttribute('stroke', 'currentColor'); a.setAttribute('stroke-width', '1.3');
-    b.setAttribute('cx', '15'); b.setAttribute('cy', '12'); b.setAttribute('r', '5.2');
-    b.setAttribute('fill', 'none'); b.setAttribute('stroke', 'currentColor'); b.setAttribute('stroke-width', '1.3');
-    b.setAttribute('opacity', '.55');
-    svg.appendChild(a);
-    svg.appendChild(b);
-    btn.appendChild(svg);
-    btn.addEventListener('click', togglePanel);
+    btn.appendChild(buildCrescent());
+    btn.appendChild(buildGlyph());
+    btn.addEventListener('click', activateChip);
+    /* A control that is reached by Tab must not stay half-hidden. The reveal is
+       the transition, so a press whose focus got here first spends the press:
+       the click that follows must not move the coin a second time. */
+    btn.addEventListener('focus', function () {
+      if (state !== 'rest') return;
+      pressUsed = true;
+      setState('peeled');
+    });
     return btn;
+  }
+
+  function buildStack() {
+    var s = doc.createElement('div');
+    s.id = STACK_ID;
+    s.className = 'vid-stack is-rest';
+    /* The stack is only the slot and its clip; the button inside it stays in
+       the accessibility tree at every state, rest included, and carries the
+       star-field keep-out attribute itself. */
+    return s;
   }
 
   function buildPanel() {
@@ -283,7 +528,7 @@
     close.className = 'vid-panel__close';
     close.textContent = 'Close';
     close.setAttribute('aria-label', 'Close the identity panel');
-    close.addEventListener('click', function () { closePanel(); });
+    close.addEventListener('click', function () { closePanel(true); });
     stateLine = doc.createElement('p');
     stateLine.className = 'vid-panel__state';
     statusLine = doc.createElement('p');
@@ -391,23 +636,44 @@
   /* ---------------- mounting ---------------- */
 
   /* The Galaxy root is built after this file runs, and Music mode force-hides
-     every <body> child that is not on its allowlist. So the entry starts in
+     every <body> child that is not on its allowlist. So the stack starts in
      <body> and re-homes into #void-music-root the moment it exists — the same
-     contract the star layer uses. */
+     contract the star layer uses. The peel is bound to the document, not to the
+     fullscreen button, so it does not matter which of them is built first. */
   function ensureMount() {
     var root = doc.getElementById('void-music-root');
     var want = root || doc.body;
-    if (chip.parentNode !== want) want.appendChild(chip);
+    if (stack.parentNode !== want) want.appendChild(stack);
     if (panel.parentNode !== want) want.appendChild(panel);
     if (connectDlg.parentNode !== want) want.appendChild(connectDlg);
   }
 
-  /* Window capture, because Music mode owns Escape in a document capture
-     shortcut while it is open. The entry only takes the key when it is the
-     surface that should close: its own paste dialog, or the panel with no
-     other dialog above it. Anything else keeps the key. */
+  /* Window capture, because Music mode owns keys in a document capture shortcut
+     while it is open: ArrowUp and ArrowDown there drive the volume, and Escape
+     exits Music. This entry takes a key only when one of the two coins is the
+     target and the coin is the surface that should answer. Anything else keeps
+     the key, so volume, seek and every other shortcut are untouched. */
   function onCommonKey(ev) {
-    if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var k = ev.key;
+    var t = ev.target;
+    var onFs = !!(t && t.closest && t.closest(FS_SEL));
+    var onChip = !!(t && (t === chip || (chip.contains && chip.contains(t))));
+    if (k === 'ArrowDown' && onFs && state !== 'panel-open') {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      setState('peeled');
+      focusChip();
+      return;
+    }
+    if (k === 'ArrowUp' && onChip && state !== 'panel-open') {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      setState('rest');
+      focusFs();
+      return;
+    }
+    if (k !== 'Escape') return;
     if (connectDlg && connectDlg.hasAttribute('open')) {
       ev.preventDefault();
       ev.stopImmediatePropagation();
@@ -418,23 +684,36 @@
       if (doc.querySelector('dialog[open]')) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      closePanel();
+      closePanel(true);
+      return;
+    }
+    /* The coin is revealed and nothing is open: this Escape tucks it, and the
+       focus goes back where the visitor came from. */
+    if (state === 'peeled' && !doc.querySelector('dialog[open]')) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      setState('rest');
+      focusFs();
     }
   }
 
   function onOutside(ev) {
-    if (!panel || panel.hidden) return;
     var t = ev.target;
-    if (panel.contains(t) || chip.contains(t)) return;
+    if (!t) return;
+    if (stack.contains(t) || panel.contains(t)) return;
     /* A modal surface opened from the panel (a transfer code, the consent
        question, the result) owns the click; closing the panel behind it would
-       take the visitor's place away when the surface closes. */
-    if (t && t.closest && t.closest('dialog')) return;
-    closePanel(false);
+       take the visitor's place away when the surface closes. The fullscreen
+       coin owns its own pointerdown, which is where a peel begins. */
+    if (t.closest && (t.closest('dialog') || t.closest(FS_SEL))) return;
+    if (state === 'panel-open') { closePanel(false); return; }
+    if (state === 'peeled') setState('rest');
   }
 
   function start() {
     chip = buildChip();
+    stack = buildStack();
+    stack.appendChild(chip);
     panel = buildPanel();
     connectDlg = buildConnect();
     ensureMount();
@@ -443,7 +722,10 @@
     mo.observe(doc.body, { childList: true });
 
     global.addEventListener('keydown', onCommonKey, true);
-    doc.addEventListener('pointerdown', onOutside, true);
+    doc.addEventListener('pointerdown', onCoinPointerDown, true);
+    /* A pointer that leaves the page mid-drag must not leave the gesture
+       listeners behind. A device without Pointer Events never registers one. */
+    global.addEventListener('blur', clearGesture);
     refreshState();
   }
 
