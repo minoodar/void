@@ -430,11 +430,28 @@
 
   /* The rest moon: one filled path, no ring, no mask, no disc. The tips ride
      high and the belly dips low, so the mark smiles instead of reading as the
-     edge of a hidden circle. */
+     edge of a hidden circle. The fill is a light: a vertical gradient whose
+     upper edge catches the champagne tone and whose belly settles darker,
+     so the shape reads lit rather than flat. */
   function buildCrescent() {
     var NS = 'http://www.w3.org/2000/svg';
     var svg = doc.createElementNS(NS, 'svg');
+    var defs = doc.createElementNS(NS, 'defs');
+    var grad = doc.createElementNS(NS, 'linearGradient');
     var path = doc.createElementNS(NS, 'path');
+    grad.setAttribute('id', 'vid-crescent-light');
+    grad.setAttribute('x1', '0');
+    grad.setAttribute('y1', '0');
+    grad.setAttribute('x2', '0');
+    grad.setAttribute('y2', '1');
+    [['0', '#e6cd9c'], ['0.52', '#c9aa72'], ['1', '#947443']].forEach(function (s) {
+      var stop = doc.createElementNS(NS, 'stop');
+      stop.setAttribute('offset', s[0]);
+      stop.setAttribute('stop-color', s[1]);
+      grad.appendChild(stop);
+    });
+    defs.appendChild(grad);
+    svg.appendChild(defs);
     svg.setAttribute('class', 'vid-crescent');
     svg.setAttribute('viewBox', '0 0 48 20');
     svg.setAttribute('aria-hidden', 'true');
@@ -486,6 +503,15 @@
     btn.title = 'Anonymous identity';
     btn.appendChild(buildCrescent());
     btn.appendChild(buildGlyph());
+    /* Three empty specks of the same champagne light, drifting off both tips and
+       the belly while the moon is at rest. The drift is a stylesheet keyframe
+       pair (transform and opacity only); under reduced motion they are not
+       drawn at all. */
+    for (var m = 1; m <= 3; m++) {
+      var mote = doc.createElement('span');
+      mote.className = 'vid-mote vid-mote--' + m;
+      btn.appendChild(mote);
+    }
     btn.addEventListener('click', activateChip);
     /* A control that is reached by Tab must not stay half-hidden. The reveal is
        the transition, so a press whose focus got here first spends the press:

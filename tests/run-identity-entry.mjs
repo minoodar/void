@@ -134,7 +134,7 @@ export default async function (ctx) {
   say('S6b rest is a drawn crescent with no disc behind it, the compass fades in on reveal, and the control is never display:none',
     /#void-identity-stack \{[^}]*overflow: hidden;/.test(identityCss) &&
     /\.vid-crescent \{[\s\S]{0,400}?opacity: 0;/.test(identityCss) &&
-    /\.vid-stack\.is-rest \.vid-crescent,[\s\S]{0,160}?opacity: \.55;/.test(identityCss) &&
+    /\.vid-stack\.is-rest \.vid-crescent,[\s\S]{0,160}?opacity: \.8;/.test(identityCss) &&
     /\.vid-stack\.is-peeled #void-identity-entry \.vid-glyph,[\s\S]{0,90}?opacity: 1;/.test(identityCss) &&
     /#void-identity-entry::before \{[\s\S]{0,900}?opacity: 0;/.test(identityCss) &&
     !/translate3d\(-7px, -30px, 0\)/.test(identityCss) &&
@@ -536,7 +536,7 @@ export default async function (ctx) {
     rest.moon && rest.moon.w === 30 && rest.moon.h === 13 &&
     Math.abs((rest.moon.l + rest.moon.w / 2) - (rest.chip.l + rest.chip.w / 2)) <= 1 &&
     Math.abs((rest.moon.t + rest.moon.h / 2) - (rest.chip.t + rest.chip.h / 2)) <= 2 &&
-    rest.moon.opacity === '0.55' && rest.moon.glyphOpacity === '0' && rest.moon.disc === '0' &&
+    rest.moon.opacity === '0.8' && rest.moon.glyphOpacity === '0' && rest.moon.disc === '0' &&
     restA11y.tf === 'none',
     JSON.stringify({ chip: rest.chip, stack: rest.stack, fs: rest.fs, moon: rest.moon, tf: restA11y.tf }));
   say('I35 the whole 44×44 slot answers a tap while the moon keeps its compact box, and the strip above the slot stays inert',
@@ -1344,7 +1344,7 @@ export default async function (ctx) {
   say('I27 at 390×844 the coin keeps the fullscreen column (44px, right aligned, 8px under when revealed, moon centred at rest) and the panel fits',
     m390.w === 44 && m390.h === 44 && Math.abs(m390.right - m390.fsRight) < 0.6 &&
     Math.abs((m390.top - m390.fsBottom) - 8) < 0.6 && m390.hit && m390.rail === 0 &&
-    rest390.stack.t === 66 && rest390.chip.t === 66 && rest390.moon && rest390.moon.opacity === '0.55' &&
+    rest390.stack.t === 66 && rest390.chip.t === 66 && rest390.moon && rest390.moon.opacity === '0.8' &&
     rest390.hitBand && rest390.hitCentre &&
     p390.l >= 0 && p390.r <= p390.vw && p390.b <= p390.vh,
     JSON.stringify({ chip: m390, panel: p390, rest: { stack: rest390.stack, moon: rest390.moon } }));

@@ -13,15 +13,14 @@
    is the safe-area-aware one where max()/env() are understood.
    ====================================================================== */
 
-:root {
-    --void-crescent-gold: #c9aa72;
-}
-
 
 /* The stack is the fixed 44×44 slot, sitting 8 px under the fullscreen disc. It
    is never a target and paints nothing itself; the control inside owns the
    whole slot. Overflow stays hidden, so nothing decorative can ever spill into
-   the fullscreen coin above. */
+   the fullscreen coin above.
+   A second feature entry later is one more slot in the same column: same 44×44
+   chip pattern at top 66 + 52·n, the stack height grown to 44 + 52·(n−1), and
+   #void-identity-panel's top shifted by the same pitch. Nothing else changes. */
 #void-identity-stack {
     position: fixed;
     top: 66px; /* 14 + 44 + 8 */
@@ -107,8 +106,9 @@
 
 /* The moon. A 30×12.5 box centred in the slot; the path inside spans about
    26 px, its tapered tips sit high and its belly dips low, so it reads as a
-   relaxed smile rather than the edge of a circle. Its own champagne tone is
-   faint enough to stay glass in the Void: no glow, no shadow, no outline. */
+   relaxed smile rather than the edge of a circle. Its champagne tone is quiet
+   glass in the Void, yet solid enough to be found without the tooltip: no glow,
+   no shadow, no outline. */
 .vid-crescent {
     position: absolute;
     left: 50%;
@@ -119,18 +119,117 @@
     overflow: visible;
     opacity: 0;
     transform: scale(.9);
+    /* Above the halo below it; the compass shares this level. */
+    z-index: 1;
     transition: opacity .2s ease-out, transform .2s ease-out;
 }
+/* The champagne light is a gradient defined inside the moon's own SVG (the
+   defs build with the path), so the fill varies from a lit upper edge to a
+   settled belly instead of one flat tone. */
 .vid-crescent path {
-    fill: var(--void-crescent-gold, #c9aa72);
+    fill: url(#vid-crescent-light);
 }
 .vid-stack.is-rest .vid-crescent,
 .vid-stack.is-interacting .vid-crescent {
-    opacity: .55;
+    opacity: .8;
     transform: scale(1);
 }
 .vid-stack.is-rest #void-identity-entry:hover .vid-crescent {
-    opacity: .72;
+    opacity: .92;
+}
+/* The halo: a soft champagne breath around the moon, painted as a gradient
+   rather than a blur filter, sitting under the crescent. Its alpha peaks well
+   below the level at which the moon itself reads warm, so the glow stays a
+   lift in the dark and never a second shape. Only the rest states paint it;
+   the breathing is one slow opacity/scale pair, still under reduced motion. */
+#void-identity-entry::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 54px;
+    height: 34px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side,
+        rgba(236, 202, 146, .16),
+        rgba(201, 170, 114, .07) 48%,
+        rgba(201, 170, 114, 0) 74%);
+    transform: translate(-50%, -50%) scale(.96);
+    opacity: 0;
+    z-index: 0;
+    pointer-events: none;
+    transition: opacity .25s ease;
+}
+.vid-stack.is-rest #void-identity-entry::after,
+.vid-stack.is-interacting #void-identity-entry::after {
+    opacity: .95;
+    animation: vid-halo-breathe 7.6s ease-in-out infinite alternate;
+}
+@keyframes vid-halo-breathe {
+    from { opacity: .55; transform: translate(-50%, -50%) scale(.95); }
+    to   { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
+}
+
+/* The motes: three tiny specks of the same champagne light — one off each tip,
+   one from the belly — drifting outward and fading. Sparse by construction: a
+   mote is lit for about a third of a long cycle and the three cycles are out
+   of step, so most of the time one is visible and often none. Transform and
+   opacity only; no filter, no script. */
+.vid-mote {
+    position: absolute;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side,
+        rgba(244, 226, 186, .9),
+        rgba(244, 226, 186, 0));
+    opacity: 0;
+    z-index: 2;
+    pointer-events: none;
+    /* Per-mote timing travels as custom properties: a duration/delay declared
+       directly on .vid-mote--n would lose to the more specific rest rule. */
+    --vid-mote-x: 0px;
+    --vid-mote-y: 0px;
+    --vid-mote-dur: 10s;
+    --vid-mote-delay: 0s;
+}
+.vid-stack.is-rest .vid-mote,
+.vid-stack.is-interacting .vid-mote {
+    animation: vid-mote-drift var(--vid-mote-dur) linear infinite;
+    animation-delay: var(--vid-mote-delay);
+}
+.vid-mote--1 {
+    left: 6px;
+    top: 17px;
+    --vid-mote-x: -4px;
+    --vid-mote-y: -8px;
+    --vid-mote-dur: 9.5s;
+    --vid-mote-delay: -0.2s;
+}
+.vid-mote--2 {
+    left: 35px;
+    top: 17px;
+    --vid-mote-x: 4px;
+    --vid-mote-y: -8px;
+    --vid-mote-dur: 11.5s;
+    --vid-mote-delay: -4.3s;
+}
+.vid-mote--3 {
+    left: 21px;
+    top: 28px;
+    width: 2px;
+    height: 2px;
+    --vid-mote-x: 1px;
+    --vid-mote-y: 5px;
+    --vid-mote-dur: 12.5s;
+    --vid-mote-delay: -8.6s;
+}
+@keyframes vid-mote-drift {
+    0%   { opacity: 0; transform: translate3d(0, 0, 0) scale(.5); }
+    10%  { opacity: .55; }
+    22%  { opacity: .28; }
+    34%  { opacity: 0; transform: translate3d(var(--vid-mote-x), var(--vid-mote-y), 0) scale(1); }
+    100% { opacity: 0; transform: translate3d(var(--vid-mote-x), var(--vid-mote-y), 0) scale(1); }
 }
 /* The compass fades in as the moon fades out; the scale is one breath, with no
    bounce or overshoot. */
@@ -476,6 +575,7 @@ dialog.vid-connect::backdrop {
     #void-identity-stack,
     #void-identity-entry,
     #void-identity-entry::before,
+    #void-identity-entry::after,
     .vid-crescent,
     .vid-glyph,
     .vid-panel {
@@ -485,5 +585,15 @@ dialog.vid-connect::backdrop {
     .vid-crescent,
     .vid-glyph {
         transform: none;
+    }
+    /* A still, gentle halo; the motes disappear entirely. */
+    .vid-stack.is-rest #void-identity-entry::after,
+    .vid-stack.is-interacting #void-identity-entry::after {
+        animation: none;
+        opacity: .8;
+        transform: translate(-50%, -50%) scale(1);
+    }
+    .vid-mote {
+        display: none;
     }
 }
