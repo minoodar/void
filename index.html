@@ -5,7 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>Void</title>
-  <script>(function(){window.__VOID_PODCAST_FLAG__=!/[?&]podcast=(?:0|false)(?:&|#|$)/.test(location.search);window.__VOID_LOCAL_API__=/[?&]local-api=(?:1|true)(?:&|#|$)/.test(location.search);window.__VOID_API_BASE__=window.__VOID_LOCAL_API__?'http://127.0.0.1:8787':'';if(window.__VOID_PODCAST_FLAG__){document.write('<link rel="stylesheet" href="podcast-emblem.css?v=20261116">');}})();</script>
+  <script>(function(){
+    var host = String(location.hostname || '').toLowerCase();
+    var loopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+    var wantsLocal = /[?&]local-api=(?:1|true)(?:&|#|$)/.test(location.search);
+    var prior = '';
+    try { prior = typeof window.__VOID_API_BASE__ === 'string' ? window.__VOID_API_BASE__ : ''; } catch (e) {}
+    /* Only a page served from an exact loopback hostname may aim the API at a
+       local worker. Every other origin — production included — keeps the
+       deployed Worker no matter what the URL or an earlier script supplied. */
+    var base = loopback ? (wantsLocal ? 'http://127.0.0.1:8787' : prior) : '';
+    try {
+      Object.defineProperty(window, '__VOID_API_BASE__', {
+        configurable: false, enumerable: true,
+        get: function () { return base; },
+        set: function () { /* a later assignment cannot move the API */ }
+      });
+    } catch (e) {
+      /* An earlier non-configurable definition blocks redefinition. If it is still
+         writable, assignment can move it to the safe base. If it is also
+         non-writable, no script may repair it: only a script that already ran with
+         page authority can create that state, and it could read the token directly
+         anyway, so this page does not pretend the value is safe. */
+      try { window.__VOID_API_BASE__ = base; } catch (e2) {}
+    }
+    window.__VOID_LOCAL_API__ = !!base;
+    window.__VOID_PODCAST_FLAG__ = !/[?&]podcast=(?:0|false)(?:&|#|$)/.test(location.search);
+    if (window.__VOID_PODCAST_FLAG__) { document.write('<link rel="stylesheet" href="podcast-emblem.css?v=20261116">'); }
+  })();</script>
  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
 <link rel="icon" type="image/png" href="./favicon.png">
   <link rel="stylesheet" href="void-music.css">
