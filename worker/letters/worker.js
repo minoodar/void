@@ -2389,9 +2389,11 @@ function signalsJson(payload, status, cors) {
  *   * Nothing about identity is a function of the client address. The issuer bucket
  *     is an address-derived HMAC used only to cap how many identities one network
  *     may mint per hour; it appears in no lookup that decides visibility.
- *   * A QR carries a transfer ticket, never a credential: single-use, ten-minute,
+ *   * A QR carries a transfer ticket, never a credential: single-use, five-minute,
  *     stored only as a hash, and it moves one identity rather than accumulating
- *     rights.
+ *     rights. At most one ticket per identity can be redeemed at a time: issuing a
+ *     replacement retires the previous one in the same transaction, and a refused
+ *     issuance leaves it untouched.
  *   * Dismissals live beside the catalogue, never inside it: no signal_messages row
  *     is written, so the global change counter does not move and no capacity slot
  *     changes.
@@ -2415,8 +2417,7 @@ const VISITOR_ISSUER_SCOPE = 'visitor-issuer';
  * most a handful of announcements a day. */
 const VISITOR_ISSUE_WINDOW_SEC = 3600;
 const VISITOR_ISSUE_MAX_PER_WINDOW = 20;
-const VISITOR_TRANSFER_TTL_SEC = 600;
-const VISITOR_TRANSFER_MAX_LIVE = 3;
+const VISITOR_TRANSFER_TTL_SEC = 300;
 const VISITOR_TRANSFER_MAX_PER_WINDOW = 6;
 const VISITOR_DISMISS_MAX = 200;
 const VISITOR_DISMISSED_PAGE_MAX = 200;
@@ -2617,14 +2618,24 @@ async function visitorExport(request, env, cors, now) {
   const codeHash = await visitorCodeHash(code, resolveSalt(env));
   const expiresAt = now + VISITOR_TRANSFER_TTL_SEC;
   const retention = visitorRetentionStatements(env, now);
+  // Only the hourly budget can refuse here. Live-ticket staleness is handled by
+  // supersede, not refusal, so a second export is always an intentional replacement.
   const mint = env.DB.prepare(
     'INSERT INTO signal_visitor_transfers (code_hash, identity_id, created_at, expires_at) SELECT ?, ?, ?, ? ' +
-    'WHERE (SELECT COUNT(*) FROM signal_visitor_transfers WHERE identity_id = ? AND used_at IS NULL AND expires_at > ?) < ? ' +
-    'AND (SELECT COUNT(*) FROM signal_visitor_transfers WHERE identity_id = ? AND created_at >= ?) < ?'
+    'WHERE (SELECT COUNT(*) FROM signal_visitor_transfers WHERE identity_id = ? AND created_at >= ?) < ?'
   ).bind(codeHash, visitor.identityId, now, expiresAt,
-    visitor.identityId, now, VISITOR_TRANSFER_MAX_LIVE,
     visitor.identityId, now - VISITOR_ISSUE_WINDOW_SEC, VISITOR_TRANSFER_MAX_PER_WINDOW);
-  const out = await env.DB.batch(retention.concat([mint]));
+  // The supersede statement runs after the mint in the same batch, which D1 executes
+  // as one transaction. It is gated on the new row existing, so a refused mint (no
+  // change) leaves the previous live ticket redeemable, and a failed batch rolls
+  // back whole. Rows are marked spent rather than deleted, keeping one uniform
+  // invalid_transfer answer for superseded, expired and unknown codes.
+  const revoke = env.DB.prepare(
+    'UPDATE signal_visitor_transfers SET used_at = ? ' +
+    'WHERE identity_id = ? AND used_at IS NULL AND expires_at > ? AND code_hash <> ? ' +
+    'AND EXISTS (SELECT 1 FROM signal_visitor_transfers WHERE code_hash = ?)'
+  ).bind(now, visitor.identityId, now, codeHash, codeHash);
+  const out = await env.DB.batch(retention.concat([mint, revoke]));
   if (!changesOf(out[retention.length])) {
     return signalsJson({ ok: false, error: 'transfer_limit', retry_after: VISITOR_ISSUE_WINDOW_SEC }, 429, cors);
   }

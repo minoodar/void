@@ -105,7 +105,8 @@
       return 'This browser could not make a record, so there is no code to show.';
     }
     if (code === 'transfer_limit') {
-      return 'Several codes were made recently. Wait an hour before another.';
+      return 'Several codes were made in the last hour, so no new one can be made yet. A code made earlier is ' +
+        'still valid for five minutes after it was made. Wait an hour before making another.';
     }
     if (code === 'network' || code === 'timeout') {
       return 'Void could not reach the network. Nothing changed; try again.';
@@ -212,7 +213,11 @@
       busy = false;
       showBtn.disabled = false;
       if (r && r.ok) {
-        setStatus('A one-time code is open. It works once and expires in ten minutes.');
+        /* Never say a code "is open": the panel cannot know whether the visitor has
+           since closed the surface, spent the code, or let it run out, and a claim of
+           an open ticket is exactly the kind of false reassurance this dialog must not
+           give. The surface itself carries what closing and replacing mean. */
+        setStatus('A one-time code was made. It expires five minutes after it was made.');
       } else {
         setStatus(statusFor(r));
       }

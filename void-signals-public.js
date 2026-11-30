@@ -280,6 +280,9 @@
       }
       if (r.data.visitor_token) rememberVisitor(r.data.visitor_token, r.data.identity_id);
       if (r.data.identity_id) state.identityId = r.data.identity_id;
+      /* This device just spent the ticket it was showing, so that surface is no
+         longer a live answer: forgetting it means the next ask makes a new code. */
+      if (state.lastTransfer && state.lastTransfer.code === code) state.lastTransfer = null;
       /* Re-read rather than patch the sky locally: the server has just moved this
          device onto another identity, and what that identity has dismissed is its
          answer, not ours. From start() the caller reads the feed itself, so the
@@ -590,20 +593,39 @@
   /* An explicit action, one code at a time, shown once and closable. What leaves this
      surface is an address whose only secret is the single-use ticket in its fragment:
      no link on the page carries it, no request sends it, and both the picture and the
-     text are gone when the surface closes. */
-  function buildTransfer(code, expiresAt) {
+     text are gone when the surface closes — or the moment the ticket runs out, since
+     an address that no longer works should not stay on screen looking usable. */
+  var TRANSFER_WARNING = 'Anyone who scans this and accepts joins this same anonymous record on its device. ' +
+    'Only share it with your own device.';
+
+  function clockText(sec) {
+    var s = sec > 0 ? Math.floor(sec) : 0;
+    var r = s % 60;
+    return Math.floor(s / 60) + ':' + (r < 10 ? '0' + r : String(r));
+  }
+
+  function buildTransfer(code, expiresAt, serverTime, remainingSec) {
     var dlg = el('dialog', 'vs-transfer');
     var head = el('div', 'vs-transfer__head');
     var title = el('h2', 'vs-transfer__title');
     var close = el('button', 'vs-transfer__close');
     var body = el('div', 'vs-transfer__body');
     var note = el('p', 'vs-transfer__note');
+    var warn = el('p', 'vs-transfer__note vs-transfer__warn');
     var frame = el('div', 'vs-transfer__qr');
     var text = el('code', 'vs-transfer__code');
     var foot = el('div', 'vs-transfer__foot');
+    var count = el('span', 'vs-transfer__countdown');
     var again = el('button', 'vs-transfer__again');
     var address = transferUrl(code);
     var payload = address || code;
+    /* Lifetime comes from the server's own pair, never from this device's clock: a
+       handset whose clock is ten minutes off must still see the true five minutes.
+       Re-showing an already-open code starts from what is left of it, not from a
+       fresh five minutes, so the countdown never gains time it does not have. */
+    var ttl = (num(expiresAt, 0) > 0 && num(serverTime, 0) > 0) ? Math.max(0, expiresAt - serverTime) : null;
+    if (remainingSec !== undefined && remainingSec !== null && ttl !== null) ttl = Math.max(0, num(remainingSec, ttl));
+    var openedAt = Date.now();
     dlg.setAttribute('aria-labelledby', 'vs-transfer-title');
     title.id = 'vs-transfer-title';
     title.textContent = 'Use your Void on another device';
@@ -611,12 +633,15 @@
     close.textContent = 'Close';
     close.setAttribute('aria-label', 'Close the transfer code');
     note.textContent = 'Scan this with the other device and it opens Void there and finishes the link on its own. ' +
-      'The code works once and stops working in a few minutes. Copy the address below if you cannot scan it. ' +
-      'Nothing about you is transferred except which messages you have already closed.';
+      'The code works once and stops working in five minutes; making another one cancels it immediately. ' +
+      'Copy the address below if you cannot scan it. Closing this window does not cancel the code. ' +
+      'Nothing about you is shared except which messages you have already closed.';
+    warn.textContent = TRANSFER_WARNING;
     text.textContent = payload;
     text.setAttribute('spellcheck', 'false');
     again.type = 'button';
     again.textContent = 'Give me another code';
+    count.setAttribute('aria-hidden', 'true');
     var modules = qrModules(payload);
     if (modules) frame.appendChild(qrElement(modules));
     else {
@@ -626,16 +651,54 @@
       addClass(frame, 'vs-transfer__qr--empty');
     }
     body.appendChild(note);
+    body.appendChild(warn);
     body.appendChild(frame);
     body.appendChild(text);
     head.appendChild(title);
     head.appendChild(close);
+    foot.appendChild(count);
     foot.appendChild(again);
     dlg.appendChild(head);
     dlg.appendChild(body);
     dlg.appendChild(foot);
+    function expire() {
+      if (state.transfer && state.transfer.timer) global.clearInterval(state.transfer.timer);
+      if (state.transfer) state.transfer.timer = 0;
+      if (state.transfer && state.transfer.dialog === dlg) state.transfer.expired = true;
+      state.lastTransfer = null;
+      if (frame.parentNode) frame.parentNode.removeChild(frame);
+      if (text.parentNode) text.parentNode.removeChild(text);
+      count.textContent = '';
+      title.textContent = 'That code expired';
+      warn.textContent = '';
+      note.textContent = 'The address has stopped working, so it is no longer shown. ' +
+        'Closing the window never cancelled it; time ran out. Make a new code to try again.';
+      again.textContent = 'Make a new code';
+    }
+    function tick() {
+      var left = ttl - Math.floor((Date.now() - openedAt) / 1000);
+      if (left <= 0) { expire(); return; }
+      count.textContent = 'Expires in ' + clockText(left);
+    }
+    function fail(code) {
+      if (state.transfer && state.transfer.dialog === dlg && state.transfer.expired) {
+        title.textContent = 'No new code right now';
+        note.textContent = code === 'transfer_limit'
+          ? 'Several codes were made in the last hour, so another has to wait. That code has expired; try again later.'
+          : 'A new code could not be made. Nothing changed here; try again.';
+        return;
+      }
+      /* A refused replacement changes nothing, so the surface must not act as though
+         the code in it died: the server left it live, warning and all, and saying so
+         is the truth. */
+      title.textContent = 'That code still works';
+      note.textContent = code === 'transfer_limit'
+        ? 'No new code can be made yet, because several were made in the last hour. ' +
+          'This one is unchanged and works until it expires.'
+        : 'A new code could not be made. This one is unchanged and works until it expires.';
+    }
     on(close, 'click', function () { closeTransfer(); }, state.transferListeners);
-    on(again, 'click', function () { closeTransfer(); exportIdentity(); }, state.transferListeners);
+    on(again, 'click', function () { exportIdentity(true); }, state.transferListeners);
     on(dlg, 'cancel', function (ev) { ev.preventDefault(); closeTransfer(); }, state.transferListeners);
     on(dlg, 'click', function (ev) { if (ev.target === dlg) closeTransfer(); }, state.transferListeners);
     on(global, 'keydown', function (ev) {
@@ -644,26 +707,39 @@
       ev.stopPropagation();
       closeTransfer();
     }, state.transferListeners, true);
-    state.transfer = { dialog: dlg, code: code, address: payload, expires_at: expiresAt || null };
+    state.transfer = {
+      dialog: dlg, code: code, address: payload, expires_at: expiresAt || null,
+      server_time: serverTime || null, expired: false, timer: 0, fail: fail
+    };
+    state.lastTransfer = {
+      code: code, expires_at: expiresAt || null, server_time: serverTime || null,
+      ttl: ttl, openedAt: openedAt
+    };
+    if (ttl !== null) {
+      count.textContent = 'Expires in ' + clockText(ttl);
+      state.transfer.timer = global.setInterval(tick, 1000);
+    }
     return dlg;
   }
 
   function closeTransfer() {
-    var dlg = state.transfer && state.transfer.dialog;
+    var t = state.transfer;
+    var dlg = t && t.dialog;
     if (!dlg) return false;
+    if (t.timer) global.clearInterval(t.timer);
     state.transfer = null;
     clearBucket(state.transferListeners);
     if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
     return true;
   }
 
-  function showTransfer(code, expiresAt) {
+  function showTransfer(code, expiresAt, serverTime, remainingSec) {
     var host, dlg;
     closeTransfer();
     if (!code) return false;
     ensureMount();
     host = (state.host && state.host.parentNode) || doc.body;
-    dlg = buildTransfer(code, expiresAt);
+    dlg = buildTransfer(code, expiresAt, serverTime, remainingSec);
     host.appendChild(dlg);
     if (typeof dlg.showModal === 'function') {
       try { dlg.showModal(); } catch (e) { dlg.setAttribute('open', ''); }
@@ -677,26 +753,40 @@
 
   /* POST /signals/visitor/export needs this device's credential, so the offer is
      conditional on having one: without an identity there is nothing to carry over. */
-  function exportIdentity() {
+  /* `fresh` is the "make another one" action: it must never fall back to the code
+     already on screen, because the visitor asked to replace it. Everything else
+     reuses what is still alive instead of churning tickets against the hourly cap. */
+  function exportIdentity(fresh) {
     var client = apiClient();
     if (!client) return Promise.resolve({ ok: false, code: 'no-api' });
     if (!visitorToken()) {
       return ensureIdentity().then(function (got) {
         if (!got) return { ok: false, code: 'identity_unavailable' };
-        return exportIdentity();
+        return exportIdentity(fresh);
       });
     }
-    if (state.transfer) {
-      showTransfer(state.transfer.code, state.transfer.expires_at);
-      return Promise.resolve({ ok: true, reused: true, code: state.transfer.code });
+    /* Reuse only a code that is still inside its lifetime: an expired surface stops
+       being an answer the moment it expires, and a closed one is not revoked, so
+       re-opening it shows what is left rather than quietly minting a replacement.
+       A replacement is what retires the previous code server-side. */
+    if (!fresh && state.lastTransfer && state.lastTransfer.code) {
+      var held = state.lastTransfer;
+      var left = held.ttl === null ? null : held.ttl - Math.floor((Date.now() - held.openedAt) / 1000);
+      if (left === null || left > 0) {
+        showTransfer(held.code, held.expires_at, held.server_time, left);
+        return Promise.resolve({ ok: true, reused: true, code: held.code });
+      }
     }
     state.exports++;
     return client.visitor.export().then(function (r) {
       if (!r.ok) {
+        /* The old ticket is still live server-side; leave its surface standing and
+           say so, rather than closing it as though the refusal had revoked it. */
+        if (fresh && state.transfer && typeof state.transfer.fail === 'function') state.transfer.fail(r.code);
         noteError(r.code);
         return r;
       }
-      showTransfer(r.data.transfer_code, r.data.expires_at);
+      showTransfer(r.data.transfer_code, r.data.expires_at, r.data.server_time);
       return r;
     }, function (e) {
       noteError(e && e.message ? e.message : e);
@@ -1052,7 +1142,7 @@
     /* Identity. The token lives in localStorage and in this field; the rest is this
        visit's bookkeeping for the counters the suite reads. */
     token: '', identityId: '', identityState: '', identityPending: null,
-    dismissedThisVisit: {}, dismissalRetried: false, transfer: null, notice: null,
+    dismissedThisVisit: {}, dismissalRetried: false, transfer: null, lastTransfer: null, notice: null,
     dismissals: 0, exports: 0, imports: 0, lastImport: 0, notices: 0, declines: 0
   };
 
@@ -1670,6 +1760,7 @@
     clearBucket(state.transferListeners);
     clearBucket(state.noticeListeners);
     closeTransfer();
+    state.lastTransfer = null;
     closeNotice();
     for (k in state.expiry) {
       if (Object.prototype.hasOwnProperty.call(state.expiry, k)) global.clearTimeout(state.expiry[k]);

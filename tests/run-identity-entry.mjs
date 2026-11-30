@@ -1097,6 +1097,9 @@ export default async function (ctx) {
              links: d.querySelectorAll('a').length,
              hasToken: held.length === 64 && shown.indexOf(held) >= 0,
              ticket: (shown.match(/#visitor=([0-9a-f]{32})$/) || [])[1] || '',
+             count: (d.querySelector('.vs-transfer__countdown') || {}).textContent || '',
+             warn: (d.querySelector('.vs-transfer__warn') || {}).textContent || '',
+             note: (d.querySelector('.vs-transfer__note') || {}).textContent || '',
              status: (document.querySelector('.vid-status') || {}).textContent || '' };`);
   const C1 = transfer.ticket;
   say('I10 the entry alone mints one ticket and the layer draws the surface',
@@ -1107,8 +1110,14 @@ export default async function (ctx) {
     transfer.shown === MOCK + '/index.html#visitor=' + C1 &&
     /^0 0 \d{2,3} \d{2,3}$/.test(transfer.viewBox) && transfer.grid === transfer.viewBox && transfer.same,
     JSON.stringify({ shown: transfer.shown.replace(MOCK, ''), grid: transfer.grid, matches: transfer.same }));
-  say('I12 the panel reports the code as one-time while it is open',
-    /one-time code is open/i.test(transfer.status), transfer.status);
+  say('I12 the panel says a code was made rather than that one is open, and the surface shows the server’s five minutes with the approved warning',
+    /one-time code was made/i.test(transfer.status) && !/is open/i.test(transfer.status) &&
+    /five minutes/.test(transfer.status) &&
+    /^Expires in (?:5:00|4:59)$/.test(transfer.count) &&
+    transfer.warn === 'Anyone who scans this and accepts joins this same anonymous record on its device. ' +
+      'Only share it with your own device.' &&
+    /another one cancels it/i.test(transfer.note),
+    JSON.stringify({ status: transfer.status, count: transfer.count, warn: transfer.warn.slice(0, 24) }));
   await closeTransfer();
 
   /* ================= D. consent on this same device ================= */
@@ -1258,9 +1267,12 @@ export default async function (ctx) {
     var shown = (document.querySelector('dialog.vs-transfer .vs-transfer__code') || {}).textContent || '';
     return (shown.match(/#visitor=([0-9a-f]{32})$/) || [])[1] || '';`);
   await closeTransfer();
+  const afterCloseStatus = await evl(`return (document.querySelector('.vid-status') || {}).textContent || '';`);
   const before = await sky();
-  say('I22 a second code was minted for the same identity', /^[0-9a-f]{32}$/.test(C2) && C2 !== C1,
-    C2.slice(0, 6) + '…');
+  say('I22 a second code was minted after the first was spent, and closing never claimed to cancel it',
+    /^[0-9a-f]{32}$/.test(C2) && C2 !== C1 &&
+    /five minutes/.test(afterCloseStatus) && !/is open/i.test(afterCloseStatus),
+    C2.slice(0, 6) + '… status=' + afterCloseStatus.slice(0, 40));
 
   /* The second device is this browser with no record: its boot mints its own. */
   await evl(`localStorage.removeItem('${TOKEN_KEY}'); sessionStorage.clear(); return true;`);
@@ -1300,23 +1312,52 @@ export default async function (ctx) {
 
   /* ================= G. limits on the entry's own surface ================= */
 
-  for (let i = 0; i < 3; i++) {
-    await openPanel();
-    await clickSel('.vid-act--show');
-    await ctx.waitFor("!!document.querySelector('dialog.vs-transfer[open]')", 'limit export ' + i, 8000);
-    await closeTransfer();
-  }
   await openPanel();
   await clickSel('.vid-act--show');
-  await ctx.sleep(400);
+  await ctx.waitFor("!!document.querySelector('dialog.vs-transfer[open]')", 'limit export 0', 8000);
+  const readTicket = () => evl(`
+    var s = (document.querySelector('dialog.vs-transfer .vs-transfer__code') || {}).textContent || '';
+    return (s.match(/#visitor=([0-9a-f]{32})$/) || [])[1] || '';`);
+  const codes = [await readTicket()];
+  for (let i = 0; i < 3; i++) {
+    await clickSel('dialog.vs-transfer .vs-transfer__again');
+    await ctx.sleep(400);
+    await ctx.waitFor("!!document.querySelector('dialog.vs-transfer[open] .vs-transfer__code')", 'replacement ' + i, 8000);
+    codes.push(await readTicket());
+  }
+  await clickSel('dialog.vs-transfer .vs-transfer__again');
+  await ctx.sleep(600);
   const limited = await evl(`
-    var s = document.querySelector('.vid-status');
-    return { text: s ? s.textContent : '', dialog: !!document.querySelector('dialog.vs-transfer'),
-             disabled: document.querySelector('.vid-act--show').disabled };`);
-  say('I26 the fourth live code is refused on the panel itself, without opening an empty surface',
-    /Several codes were made recently/.test(limited.text) && !limited.dialog && !limited.disabled &&
-    (await ofKind('export')).length === 5,
-    JSON.stringify({ status: limited.text, exports: (await ofKind('export')).length }));
+    var d = document.querySelector('dialog.vs-transfer');
+    var q = d && d.querySelector('.vs-transfer__qr');
+    return { open: !!d && d.hasAttribute('open'),
+             code: (d && d.querySelector('.vs-transfer__code') || {}).textContent || '',
+             title: (d && d.querySelector('.vs-transfer__title') || {}).textContent || '',
+             note: (d && d.querySelector('.vs-transfer__note') || {}).textContent || '',
+             qr: !!(q && q.parentNode),
+             count: (d && d.querySelector('.vs-transfer__countdown') || {}).textContent || '' };`);
+  const limitedTicket = (limited.code.match(/#visitor=([0-9a-f]{32})$/) || [])[1] || '';
+  say('I26 the seventh code in the hour is refused honestly: the live surface and its QR stay, and it says the old code still works',
+    limited.open && limitedTicket === codes[codes.length - 1] &&
+    limited.title === 'That code still works' && /last hour/.test(limited.note) &&
+    limited.qr && /Expires in/.test(limited.count) &&
+    codes.length === 4 && new Set(codes).size === 4 &&
+    (await ofKind('export')).length === 6,
+    JSON.stringify({ title: limited.title, open: limited.open, codes: codes.length,
+      distinct: new Set(codes).size, match: limitedTicket === codes[codes.length - 1],
+      note: limited.note.slice(0, 40), count: limited.count, qr: limited.qr,
+      exports: (await ofKind('export')).length }));
+
+  const staleStatus = await evl(`return fetch(location.origin + '/signals/visitor/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ transfer_code: ${JSON.stringify(codes[0])} }) }).then(function (r) { return r.status; });`);
+  const liveStatus = await evl(`return fetch(location.origin + '/signals/visitor/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ transfer_code: ${JSON.stringify(codes[codes.length - 1])} }) }).then(function (r) { return r.status; });`);
+  say('I26b the server agrees: the replaced code is dead while the code the refusal protected still redeems',
+    staleStatus === 400 && liveStatus === 200,
+    JSON.stringify({ stale: staleStatus, live: liveStatus }));
+  await closeTransfer();
   await closePanel();
 
   /* ================= H. small screens and motion ================= */
@@ -1555,9 +1596,9 @@ export default async function (ctx) {
     ' console=' + JSON.stringify(ctx.consoleErrors.slice(0, 2)));
 
   const finalWrites = await writes();
-  say('I33 the journal is exactly five exports, two imports, one dismissal and two issues',
-    finalWrites.filter((w) => w.kind === 'export').length === 5 &&
-    finalWrites.filter((w) => w.kind === 'import').length === 2 &&
+  say('I33 the journal is exactly six exports, three imports, one dismissal and two issues',
+    finalWrites.filter((w) => w.kind === 'export').length === 6 &&
+    finalWrites.filter((w) => w.kind === 'import').length === 3 &&
     finalWrites.filter((w) => w.kind === 'dismiss').length === 1 &&
     finalWrites.filter((w) => w.kind === 'issue').length === 2,
     JSON.stringify(finalWrites.reduce((a, w) => { a[w.kind] = (a[w.kind] || 0) + 1; return a; }, {})));
