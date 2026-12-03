@@ -1000,18 +1000,34 @@
     return profiles[id].settings || null;
   }
 
+  /* The --ss-* motion tokens are the whole contract with the stylesheet:
+     `--ss-breath` is half a cycle, `--ss-motion` drives the scale swing (up to 1.6,
+     which is what Motion depth means), `--ss-amp` drives the opacity swing and
+     `--ss-opcap` is the ceiling it swings under, both capped so no keyframe needs
+     min(), which is newer than this page's Chromium 70 floor. A calm device gets a
+     third of the amplitude on a longer cycle: still alive, never a repaint contest
+     with the Galaxy. */
   function tokenMap(settings, still) {
     var rim = COLOR_RIMS[settings.color] || COLOR_RIMS.gold;
-    var intensity = still ? 1 : Math.max(0.25, settings.motionIntensity);
+    var quiet = !still && calm();
+    var amp = still ? 0 : clamp(settings.motionIntensity * (quiet ? 0.34 : 1), 0, 1.6);
+    var period = (still ? 7.5 : clamp(4.6 / Math.max(0.35, settings.motionIntensity), 2.6, 8)) * (quiet ? 1.9 : 1);
     return {
       '--ss-a': rim[0], '--ss-b': rim[1], '--ss-core': rim[2],
       '--ss-size': String(settings.size), '--ss-bright': String(settings.brightness),
+      /* The opacity the star breathes around. Brightness above 1 is real (it drives the
+         halo), but opacity clamps at 1 on the way in, so a bright profile used to spend
+         the whole cycle pressed against the ceiling: the brightness half of the breath
+         was invisible. Same reason --ss-amp is pre-capped — min() is younger than this
+         page's Chromium 70 floor. */
+      '--ss-opcap': Math.min(1, settings.brightness).toFixed(2),
       '--ss-glow': String(settings.glow),
       '--ss-soft': (settings.softness * 2.4).toFixed(2) + 'px',
-      '--ss-motion': still ? '0' : String(settings.motionIntensity),
-      '--ss-breath': (7.5 / intensity).toFixed(2) + 's',
+      '--ss-motion': still ? '0' : amp.toFixed(2),
+      '--ss-amp': still ? '0' : Math.min(1, amp).toFixed(2),
+      '--ss-breath': period.toFixed(2) + 's',
       '--ss-glow-ms': Math.round(settings.glowTransitionMs) + 'ms',
-      '--ss-drift': still ? '0.00' : settings.drift.toFixed(2)
+      '--ss-drift': still ? '0.00' : (settings.drift * (quiet ? 0.5 : 1)).toFixed(2)
     };
   }
 
@@ -1022,7 +1038,14 @@
     var t = tokenMap(settings, still), k;
     for (k in t) {
       if (!Object.prototype.hasOwnProperty.call(t, k)) continue;
-      if (inherit && t[k] === inherit[k]) continue;
+      if (inherit && t[k] === inherit[k]) {
+        /* Giving the token back to the layer means removing the star's own copy. A node
+           that was painted still and is now animated used to keep `--ss-motion: 0` inline
+           forever, and an inline zero outranks the layer: the star stayed dead while the
+           profile said it should breathe. */
+        node.style.removeProperty(k);
+        continue;
+      }
       node.style.setProperty(k, t[k]);
     }
   }
@@ -1087,42 +1110,156 @@
     return false;
   }
 
-  /* Stars orbit the core rather than land on it: a golden-angle walk over an
-     annulus, each candidate rejected if it would cover the disc, a control, or
-     another star. Order is the sorted id list, so an unrelated arrival cannot
-     reshuffle the sky. */
-  function place(idList, g, rects) {
-    var out = [], i, ring, inner, outer, a, r, x, y, nudge, ok, seedR, seedA, half, ox, oy, m;
-    ring = Math.max(g.R, g.hole * 0.9);
-    inner = ring * 1.16 + 10;
-    outer = ring * 1.95;
-    for (i = 0; i < idList.length; i++) {
-      seedR = unit('r' + idList[i]);
-      seedA = unit('a' + idList[i]);
-      half = 13;
-      ok = false;
-      for (nudge = 0; nudge < 26 && !ok; nudge++) {
-        a = (i * GOLDEN) + seedA * 0.9 + nudge * 0.235;
-        r = inner + (outer - inner) * (((seedR + nudge * 0.11) % 1) * 0.82);
-        /* The squash fits wide-but-short viewports, and it shortens the vertical
-           radius. Pushing the offset back out to `inner` keeps the promise the
-           guard is built on: no star inside the disc band. */
-        ox = Math.cos(a) * r;
-        oy = Math.sin(a) * r * 0.9;
-        m = Math.sqrt(ox * ox + oy * oy);
-        if (m < inner) {
-          ox = ox * (inner / (m || 1));
-          oy = oy * (inner / (m || 1));
-        }
-        x = g.cx + ox;
-        y = g.cy + oy;
-        if (x < EDGE_PX || y < EDGE_PX || x > g.w - EDGE_PX || y > g.h - EDGE_PX) continue;
-        if (inRect(x, y, half, rects) || tooClose(x, y, out)) continue;
-        out.push({ id: idList[i], x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
-        ok = true;
+  /* Where a star of an arrangement wants to sit: an angle, and a fraction of the ring
+     band (0 is just clear of the disc, 1 is the outer edge). Pixels are place()'s
+     business; this is the one definition of the seven figures, shared with the Star
+     Studio preview through VoidSignalsPublic.studio so a slider tunes the shape the sky
+     actually draws. `nudge` is the escape step place() takes when a slot is covered:
+     organic wanders the way it always did, a shaped figure slides along itself so the
+     pattern survives being squeezed rather than collapsing into noise. */
+  var TAU = Math.PI * 2;
+  var ARRANGEMENTS = {
+    organic: 1, constellation: 1, circular: 1, spiral: 1, geometric: 1, heart: 1, star: 1
+  };
+
+  /* place() asks for a way out when a slot is covered; a shaped figure takes it along
+     itself. The step alternates outward and inward — a nudge that only ever grew pushed
+     the lower half of a ring off the screen, and every one of those stars then fell
+     through to the organic fallback, so a "circular" sky was half organic. */
+  function escape(nudge, step) {
+    var k = Math.ceil(nudge / 2) * step;
+    return nudge % 2 === 1 ? -k : k;
+  }
+
+  function arrange(preset, i, n, seedA, seedR, nudge) {
+    var t, ang, q, hx, hy;
+    n = n > 1 ? n : 1;
+    if (preset === 'circular') {
+      return {
+        ang: (i / n) * TAU - Math.PI / 2 + seedA * 0.06 + nudge * 0.055,
+        rad: 0.42 + (seedR - 0.5) * 0.16 + escape(nudge, 0.05)
+      };
+    }
+    if (preset === 'spiral') {
+      t = i / n;
+      return {
+        ang: -1.1 + t * TAU * 2.2 + seedA * 0.10 + nudge * 0.05,
+        rad: 0.04 + t * 0.86 + (seedR - 0.5) * 0.06 + escape(nudge, 0.045)
+      };
+    }
+    if (preset === 'constellation') {
+      /* Three short arms: a field that reads as figures rather than as noise. */
+      t = Math.floor(i / 3);
+      return {
+        ang: (i % 3) * 2.094 + 0.5 + t * 0.34 + seedA * 0.24 + nudge * 0.05,
+        rad: 0.12 + (i % 3) * 0.22 + t * 0.12 + seedR * 0.08 + escape(nudge, 0.05)
+      };
+    }
+    if (preset === 'geometric') {
+      /* A square frame: its boundary sits between 1 and sqrt(2) from the centre, and
+         that ratio is the whole figure. The radius is read from the nudged angle so an
+         escape step travels along the frame rather than off it. */
+      ang = (i / n) * TAU + 0.7853982 + seedA * 0.05 + nudge * 0.03;
+      q = 1 / Math.max(Math.abs(Math.cos(ang)), Math.abs(Math.sin(ang)));
+      return { ang: ang, rad: 0.24 + (q - 1) * 1.55 + seedR * 0.05 + escape(nudge, 0.02) };
+    }
+    if (preset === 'heart') {
+      t = (i / n) * TAU + nudge * 0.045;
+      hx = 16 * Math.pow(Math.sin(t), 3);
+      hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+      q = Math.sqrt(hx * hx + hy * hy) / 17;
+      return {
+        ang: Math.atan2(-hy, hx) + seedA * 0.04,
+        rad: 0.05 + clamp(q, 0, 1) * 0.88 + escape(nudge, 0.03)
+      };
+    }
+    if (preset === 'star') {
+      /* Five points, read off the angle rather than the index: three signals or fourteen
+         trace the same outline instead of a different polygon each time. */
+      ang = (i / n) * TAU - Math.PI / 2 + seedA * 0.04 + nudge * 0.04;
+      q = (((ang * 5 / TAU) % 1) + 1) % 1;
+      return { ang: ang, rad: 0.18 + Math.abs(q - 0.5) * 1.44 + seedR * 0.04 + escape(nudge, 0.02) };
+    }
+    /* organic, and anything this build does not know: the golden-angle walk. */
+    return { ang: i * GOLDEN + seedA * 0.9 + nudge * 0.235, rad: ((seedR + nudge * 0.11) % 1) * 0.82 };
+  }
+
+  function arrangementOf(presetFor, id) {
+    var p = typeof presetFor === 'function' ? presetFor(id) : presetFor;
+    return Object.prototype.hasOwnProperty.call(ARRANGEMENTS, p) ? p : 'organic';
+  }
+
+  /* Stars orbit the core rather than land on it. Two promises hold for every figure:
+     order comes from the sorted id list, so an unrelated arrival cannot reshuffle the
+     sky, and a star is counted inside its own arrangement, so a category-scoped figure
+     is not shuffled by how many unrelated messages sort before it. A candidate is
+     rejected if it would cover the disc, a control, or another star; when the figure
+     cannot fit at all it falls back to the organic walk, and only then to a position
+     that shares a little room. Nothing is ever dropped for spacing alone: a star close
+     to its neighbour is still a notification, and a star that was skipped is one this
+     visitor never sees. */
+  function place(idList, g, rects, presetFor) {
+    var out = [], i, t, key, k, ok, cand;
+    var half = 13;
+    var ring = Math.max(g.R, g.hole * 0.9);
+    var inner = ring * 1.16 + 10;
+    var outer = ring * 1.95;
+
+    /* Polar → screen for one candidate, with the vertical squash that fits wide-but-short
+       viewports. The squash shortens the vertical radius, so the offset is pushed back out
+       to `inner`: that keeps the promise the disc guard is built on. */
+    function screenOf(a, rad) {
+      var r = inner + (outer - inner) * clamp(rad, 0, 0.98);
+      var ox = Math.cos(a) * r;
+      var oy = Math.sin(a) * r * 0.9;
+      var m = Math.sqrt(ox * ox + oy * oy);
+      if (m < inner) {
+        ox = ox * (inner / (m || 1));
+        oy = oy * (inner / (m || 1));
       }
-      /* Nowhere left on this viewport: keep the message reachable, and a resize
-         will try again. */
+      return { x: g.cx + ox, y: g.cy + oy };
+    }
+
+    /* tight=true keeps every guard; tight=false is the crowded fallback and gives up
+       separation only, never the disc, the edge or a reserved area. */
+    function attempt(id, key, slot, total, seedA, seedR, tight) {
+      var p, s, j;
+      for (j = 0; j < 26; j++) {
+        p = arrange(key, slot, total, seedA, seedR, j);
+        s = screenOf(p.ang, p.rad);
+        if (s.x < EDGE_PX || s.y < EDGE_PX || s.x > g.w - EDGE_PX || s.y > g.h - EDGE_PX) continue;
+        if (inRect(s.x, s.y, half, rects)) continue;
+        if (tight && tooClose(s.x, s.y, out)) continue;
+        out.push({ id: id, x: Math.round(s.x * 10) / 10, y: Math.round(s.y * 10) / 10 });
+        return true;
+      }
+      return false;
+    }
+
+    var keys = [], group = {}, total = {};
+    for (i = 0; i < idList.length; i++) {
+      key = arrangementOf(presetFor, idList[i]);
+      keys.push(key);
+      total[key] = (total[key] || 0) + 1;
+    }
+    for (i = 0; i < idList.length; i++) {
+      var seedR = unit('r' + idList[i]);
+      var seedA = unit('a' + idList[i]);
+      key = keys[i];
+      group[key] = (group[key] || 0) + 1;
+      k = group[key] - 1;
+      cand = key === 'organic' ? [[key, k, total[key]]] : [[key, k, total[key]], ['organic', i, idList.length]];
+      ok = false;
+      for (t = 0; t < cand.length && !ok; t++) {
+        ok = attempt(idList[i], cand[t][0], cand[t][1], cand[t][2], seedA, seedR, true);
+      }
+      /* The figure cannot be honoured anywhere on this viewport without two stars
+         sharing room. Keep the shape and let them touch. */
+      for (t = 0; t < cand.length && !ok; t++) {
+        ok = attempt(idList[i], cand[t][0], cand[t][1], cand[t][2], seedA, seedR, false);
+      }
+      /* Still nowhere at all — a viewport smaller than the disc itself. Keep the message
+         reachable in the list and let a resize try again. */
       if (!ok) out.push({ id: idList[i], x: null, y: null });
     }
     return out;
@@ -1132,9 +1269,10 @@
 
   var state = {
     started: false, api: null, host: null, version: null, fetches: 0, polls: 0,
-    errors: 0, lastError: '', skipped: '', geometry: 'none', placed: 0, booted: false,
+    errors: 0, lastError: '', skipped: '', geometry: 'none', placed: 0, unplaced: 0, booted: false,
     items: {}, order: [], nodes: {}, profile: {},
     globalSettings: baseSettings(), globalTokens: {}, motionOff: false,
+    motionCalm: false, motionReason: '',
     timer: 0, retryAt: 0, expiry: {}, reveal: null, revealFor: null, mount: 'none',
     veiled: false, veilTimer: 0,
     lastFocus: null, layerListeners: [], revealListeners: [], transferListeners: [],
@@ -1234,17 +1372,44 @@
     }
   }
 
-  /* LowFX and TV-class devices get still stars; a visitor who asked for reduced
-     motion gets them everywhere. */
-  function forceStill() {
+  /* Why a star might not move, in the order a request beats a measurement.
+     `reduced-motion` is what the visitor asked for; `lowfx` is what this machine
+     measured; `profile` is the owner's own `motion: static`. Only the first stops
+     the sky outright — see calm(). */
+  function motionReason() {
     var tv = global.VoidTv;
-    if (tv && tv.lowfx && tv.lowfx()) return true;
-    return reducedMotion();
+    if (reducedMotion()) return 'reduced-motion';
+    if (tv && tv.lowfx && tv.lowfx()) return 'lowfx';
+    return '';
+  }
+
+  /* A visitor who asked for reduced motion gets still stars, everywhere. A device that
+     merely measured badly used to get the same silence, which no visitor could tell
+     apart from a broken sky — so LowFX now only dampens, in tokenMap() and in the CSS
+     that lifts void-tv.css's blanket clamp off these two nodes. */
+  function forceStill() {
+    return motionReason() === 'reduced-motion';
+  }
+
+  function calm() {
+    return motionReason() === 'lowfx';
+  }
+
+  function stillFor(msg) {
+    return forceStill() || settingsFor(msg).motion === 'static';
   }
 
   function settingsFor(msg) {
     var own = state.profile[msg.id];
     return own || state.globalSettings;
+  }
+
+  /* The arrangement a star follows comes from the same profile that paints it, so an
+     Arrangement change moves the sky and not only the studio preview. Keyed by id,
+     because place() works from the sorted id list it is given. */
+  function placeArrangement(id) {
+    var s = state.profile[id] || state.globalSettings;
+    return (s && s.preset) || 'organic';
   }
 
   /* ---------------- music-aware presentation ---------------- */
@@ -1294,7 +1459,7 @@
     var btn = el('button', 'vs-sig vs-sig--' + (msg.importance === 'important' ? 'important' : 'ambient'));
     var core = el('span', 'vs-core');
     var glyph = el('span', 'vs-glyph');
-    var still = forceStill() || settingsFor(msg).motion === 'static';
+    var still = stillFor(msg);
     btn.type = 'button';
     btn.setAttribute('data-signal-id', msg.id);
     btn.setAttribute('aria-label', starLabel(msg));
@@ -1341,14 +1506,18 @@
     if (ids.length > MAX_STARS) ids = ids.slice(0, MAX_STARS);
     g = orb();
     rects = reservedRects();
-    spots = place(ids, g, rects);
+    spots = place(ids, g, rects, placeArrangement);
     state.geometry = g.live ? 'webgl' : 'fallback';
     state.placed = 0;
+    state.unplaced = 0;
     for (i = 0; i < ids.length; i++) {
       id = ids[i];
       msg = state.items[id];
       pos = spots[i];
       if (pos.x === null) {
+        /* Counted rather than silent: a figure that cannot fit this viewport is a fact
+           the owner can see, not a message that quietly stopped existing. */
+        state.unplaced++;
         if (state.nodes[id]) {
           host.removeChild(state.nodes[id]);
           delete state.nodes[id];
@@ -1357,7 +1526,7 @@
       }
       state.placed++;
       node = state.nodes[id];
-      still = forceStill() || settingsFor(msg).motion === 'static';
+      still = stillFor(msg);
       if (!node) {
         node = makeStar(msg, pos, !state.booted);
         state.nodes[id] = node;
@@ -1382,6 +1551,7 @@
     }
     host.setAttribute('data-count', String(ids.length));
     host.setAttribute('data-placed', String(state.placed));
+    host.setAttribute('data-unplaced', String(state.unplaced));
     host.setAttribute('data-geometry', state.geometry);
     return state.placed;
   }
@@ -1445,13 +1615,24 @@
     state.globalSettings = clampSettings((payload.assignments && payload.assignments.global &&
       payload.profiles[payload.assignments.global] && payload.profiles[payload.assignments.global].settings) || {});
     state.motionOff = forceStill();
+    state.motionCalm = calm();
+    /* Readable from the outside on purpose: "the stars do not move" is otherwise a bug
+       report with no evidence attached to it. */
+    state.motionReason = motionReason() ||
+      (state.globalSettings.motion === 'static' ? 'profile' : 'live');
     state.globalTokens = tokenMap(state.globalSettings, state.motionOff);
     for (i = 0; i < state.order.length; i++) {
       id = state.order[i];
       msg = state.items[id];
       if (!msg) continue;
       if (payload.profiles && Object.keys(payload.profiles).length) {
-        state.profile[id] = clampSettings(profileFor(payload, msg) || {});
+        /* Only a real assignment belongs in the map. Storing the built-in defaults for an
+           unassigned message shadowed the global profile behind `settingsFor`'s fallback,
+           so a star kept the previous profile's Arrangement and Motion: the sky painted
+           half old, half new. */
+        var own = profileFor(payload, msg);
+        if (own) state.profile[id] = clampSettings(own);
+        else delete state.profile[id];
       }
     }
     if (state.host) {
@@ -1460,6 +1641,7 @@
       state.host.setAttribute('data-preset', state.globalSettings.preset);
       state.host.setAttribute('data-color', state.globalSettings.color);
       state.host.setAttribute('data-motion', state.motionOff ? 'static' : 'animated');
+      state.host.setAttribute('data-motion-reason', state.motionReason);
     }
     syncStars();
   }
@@ -1782,6 +1964,7 @@
     state.started = false;
     state.booted = false;
     state.placed = 0;
+    state.unplaced = 0;
     return state;
   }
 
@@ -1815,11 +1998,26 @@
     closeTransfer: closeTransfer,
     closeNotice: closeNotice,
     dismiss: dismissSignal,
+    /* The Star Studio preview runs this code rather than a copy of it: the figure a
+       profile draws (`arrange`) and the --ss-* tokens that animate it (`tokens`) both
+       come from here, so a slider can no longer look right in the admin and do nothing
+       in the sky. Read-only — nothing in this object starts, stops, fetches or mutates. */
+    studio: {
+      arrange: arrange,
+      tokens: tokenMap,
+      place: place,
+      /* The keep-outs are part of the layout, not an implementation detail: a preview that
+         ignores them shows stars over the dock and then disagrees with the sky. */
+      rects: reservedRects,
+      maxStars: MAX_STARS,
+      motionReason: motionReason
+    },
     instance: function () { return state; },
     counts: function () {
       return {
         eligible: state.order.length,
         placed: state.placed,
+        unplaced: state.unplaced,
         version: state.version,
         fetches: state.fetches,
         polls: state.polls,
@@ -1828,6 +2026,8 @@
         skipped: state.skipped,
         geometry: state.geometry,
         motionOff: !!state.motionOff,
+        motionReason: state.motionReason || motionReason(),
+        calm: !!state.motionCalm,
         mount: state.mount,
         revealed: state.revealFor || null,
         transfer: !!(state.transfer && state.transfer.code),
@@ -1849,6 +2049,10 @@
       clampSettings: clampSettings,
       tokenMap: tokenMap,
       place: place,
+      arrange: arrange,
+      arrangementOf: arrangementOf,
+      calm: calm,
+      motionReason: motionReason,
       orb: orb,
       reservedRects: reservedRects,
       isRead: isRead,
