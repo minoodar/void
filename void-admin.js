@@ -2006,7 +2006,7 @@
   /* Admin-only module bundles. Visitors never fetch these: the whole file already
      returned unless ?admin=true, and these tags are injected here rather than
      committed into the public HTML head. async=false keeps execution in order. */
-  var MODULE_STAMP = '20261128a';
+  var MODULE_STAMP = '20261203a';
   var ADMIN_BUNDLES = ['void-signals-api.js', 'void-star-studio.js', 'void-signals-admin.js'];
   /* The visitor Signals layer loads the same API module with its own cache key, so an
      admin page already has it. A second copy would only re-define the same global. */

@@ -19,69 +19,22 @@
     return x - Math.floor(x);
   }
 
-  /* Same preset names as the renderer, own arithmetic: this is a sketch, not the galaxy. */
-  function layout(preset, count) {
-    var pts = [];
-    var i, a, r, t;
-    if (preset === 'circular') {
-      for (i = 0; i < count; i++) {
-        a = (i / count) * Math.PI * 2;
-        r = 30 + (i % 3) * 5;
-        pts.push({ x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r * .8 });
-      }
-      return pts;
-    }
-    if (preset === 'spiral') {
-      for (i = 0; i < count; i++) {
-        t = i / count;
-        a = t * Math.PI * 5.2;
-        r = 6 + t * 38;
-        pts.push({ x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r * .8 });
-      }
-      return pts;
-    }
-    if (preset === 'geometric') {
-      var side = Math.max(2, Math.ceil(Math.sqrt(count)));
-      for (i = 0; i < count; i++) {
-        pts.push({
-          x: 16 + (i % side) * (68 / (side - 1)),
-          y: 18 + Math.floor(i / side) * (64 / Math.max(1, Math.ceil(count / side) - 1))
-        });
-      }
-      return pts;
-    }
-    if (preset === 'constellation') {
-      for (i = 0; i < count; i++) pts.push({ x: 12 + seeded(i * 3 + 1) * 76, y: 14 + seeded(i * 3 + 2) * 70 });
-      return pts;
-    }
-    if (preset === 'heart') {
-      for (i = 0; i < count; i++) {
-        a = (i / count) * Math.PI * 2;
-        var hx = 16 * Math.pow(Math.sin(a), 3);
-        var hy = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
-        pts.push({ x: 50 + hx * 2.1, y: 50 - hy * 2.1 });
-      }
-      return pts;
-    }
-    if (preset === 'star') {
-      for (i = 0; i < count; i++) {
-        a = (i / count) * Math.PI * 2;
-        r = 34 * (1 - 0.42 * Math.abs(Math.sin(a * 2.5)));
-        pts.push({ x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r });
-      }
-      return pts;
-    }
-    for (i = 0; i < count; i++) {
-      var bias = seeded(i * 7 + 5);
-      pts.push({ x: 8 + bias * 84, y: 14 + seeded(i * 11 + 3) * 72 - bias * 8 });
-    }
-    return pts;
+  /* The preview no longer invents its own picture. It asks the public renderer for the
+     arrangement math, the tokens and the node classes (VoidSignalsPublic.studio), so an
+     Arrangement chosen here is the geometry a visitor gets rather than a sketch of it —
+     which is how the control came to look decorative. seeded() only keeps the preview
+     deterministic between redraws. */
+  function studioBridge() {
+    var pub = global.VoidSignalsPublic;
+    return pub && pub.studio ? pub.studio : null;
   }
 
-  var PALETTE = {
-    gold: ['#fcd34d', '#b45309'], silver: ['#e5e7eb', '#6b7280'], white: ['#ffffff', '#94a3b8'],
-    ember: ['#fb923c', '#9a3412'], ice: ['#a5d8ff', '#3b6ea5']
-  };
+  function lowfxLabel(reason) {
+    if (reason === 'forced') return 'LowFX was forced for this page';
+    if (reason === 'capability') return 'this device reports few cores or little memory';
+    if (reason && reason.indexOf('frames:') === 0) return 'this page measured ' + reason.slice(7) + ' fps';
+    return 'this device measured slowly once';
+  }
 
   /* ------------------------------------------------------------------ */
   /* star studio                                                         */
@@ -91,6 +44,8 @@
     var API = global.VoidSignalsApi;
     var draft = API.fullSettings({});
     var profile = null;
+    var profileItems = [];
+    var selectedId = '';
     var widgets = [];
 
     var head_ = shell.el('div', 'va-panelhead');
@@ -118,9 +73,17 @@
 
     var stage = shell.el('div', 'vsa-stage');
     stage.setAttribute('aria-hidden', 'true');
+    /* .vs-layer is the visitor's own coordinate box: absolute, full-size, inert to
+       pointer input. Inside this relatively-positioned stage it becomes the same
+       reference frame the sky measures positions against. */
+    var sky = shell.el('div', 'vs-layer vsa-stage__sky');
+    stage.appendChild(sky);
     host.appendChild(stage);
     var legend = shell.el('div', 'vsa-legend');
     host.appendChild(legend);
+    var motionNote = shell.el('p', 'vsa-hint');
+    motionNote.setAttribute('role', 'status');
+    host.appendChild(motionNote);
 
     var controls = shell.el('div', 'vsa-controls');
     host.appendChild(controls);
@@ -220,63 +183,142 @@
       legend.appendChild(c);
     }
 
+    /* One star, drawn the way the sky draws it: the visitor's own classes, the
+       visitor's own tokens, the visitor's own angles. The stage stands in for the
+       Galaxy, so the empty circle in the middle is the black disc stars are never
+       placed inside, and the band they occupy is the same ring the sky uses. */
     function paintStage() {
-      stage.textContent = '';
-      var pts = layout(draft.preset, 26);
-      var pair = PALETTE[draft.color] || PALETTE.gold;
-      var animated = draft.motion !== 'static';
-      for (var i = 0; i < pts.length; i++) {
-        var star = document.createElement('span');
-        star.className = 'vsa-star vsa-star--' + draft.style + (animated ? ' is-live' : '');
-        var size = 4 * draft.size * (0.6 + seeded(i * 5 + 2) * 0.9);
-        star.style.width = size.toFixed(2) + 'px';
-        star.style.height = size.toFixed(2) + 'px';
-        star.style.left = pts[i].x.toFixed(2) + '%';
-        star.style.top = pts[i].y.toFixed(2) + '%';
-        star.style.setProperty('--vsa-core', pair[0]);
-        star.style.setProperty('--vsa-rim', pair[1]);
-        var lit = Math.min(1, Math.max(.16, draft.brightness));
-        star.style.opacity = String(lit);
-        star.style.setProperty('--vsa-base', String(lit));
-        star.style.setProperty('--vsa-glow', (draft.glow * (2 + draft.size)).toFixed(2));
-        star.style.setProperty('--vsa-soft', String(draft.softness));
-        star.style.setProperty('--vsa-ms', String(Math.round(draft.glowTransitionMs)));
-        star.style.setProperty('--vsa-depth', String(draft.motionIntensity));
-        star.style.setProperty('--vsa-drift', String(draft.drift));
-        if (animated) star.style.animationDelay = (-seeded(i * 9 + 1) * 4).toFixed(2) + 's';
-        stage.appendChild(star);
-      }
       legend.textContent = '';
+      sky.textContent = '';
+      var bridge = studioBridge();
+      if (!bridge) {
+        /* The bundles are injected independently, so the public layer can be missing
+           here even though index.html loads it first. Say so: a stage that quietly
+           draws nothing is the defect this section exists to remove. */
+        motionNote.textContent = '';
+        motionNote.appendChild(shell.el('span', 'vsa-error',
+          'The preview needs the visitor signals layer (void-signals-public.js) and it is not loaded, so this stage is empty. Nothing about the visitors’ sky changes because of it.'));
+        chip('preset', draft.preset);
+        chip('preview', 'unavailable');
+        return;
+      }
+      var count = bridge.maxStars;
+      var still = draft.motion === 'static';
+      var w = stage.clientWidth || 640;
+      var h = stage.clientHeight || 232;
+      var R = (Math.min(w, h) / 2 - 12) / 1.95;
+      var inner = R * 1.16 + 10;
+      var outer = R * 1.95;
+      var tokens = bridge.tokens(draft, still);
+      var k, i;
+      for (k in tokens) {
+        if (Object.prototype.hasOwnProperty.call(tokens, k)) sky.style.setProperty(k, tokens[k]);
+      }
+      sky.setAttribute('data-motion', still ? 'static' : 'animated');
+      sky.setAttribute('data-preset', draft.preset);
+      sky.setAttribute('data-style', draft.style);
+
+      var disc = shell.el('span');
+      disc.style.position = 'absolute';
+      disc.style.left = (w / 2).toFixed(1) + 'px';
+      disc.style.top = (h / 2).toFixed(1) + 'px';
+      disc.style.width = (R * 2).toFixed(1) + 'px';
+      disc.style.height = (R * 2).toFixed(1) + 'px';
+      disc.style.marginLeft = (-R).toFixed(1) + 'px';
+      disc.style.marginTop = (-R).toFixed(1) + 'px';
+      disc.style.borderRadius = '50%';
+      disc.style.border = '1px dashed rgba(252, 211, 77, .26)';
+      disc.style.pointerEvents = 'none';
+      sky.appendChild(disc);
+
+      for (i = 0; i < count; i++) {
+        var pos = bridge.arrange(draft.preset, i, count, seeded(i * 3 + 1), seeded(i * 3 + 2), 0);
+        var rad = Math.max(0, Math.min(0.98, pos.rad));
+        var r = inner + (outer - inner) * rad;
+        var star = document.createElement('span');
+        star.className = 'vs-sig vs-sig--ambient is-in';
+        star.setAttribute('data-style', draft.style);
+        /* Same left/top around a centred hit box as the sky, and the same 0.9 vertical
+           squash, so a shape is not stretched by the wide stage. */
+        star.style.left = (w / 2 + Math.cos(pos.ang) * r).toFixed(1) + 'px';
+        star.style.top = (h / 2 + Math.sin(pos.ang) * r * 0.9).toFixed(1) + 'px';
+        star.style.pointerEvents = 'none';
+        star.style.cursor = 'default';
+        star.style.setProperty('--vs-phase', (-seeded(i * 9 + 1) * 4).toFixed(2) + 's');
+        star.style.setProperty('--vs-tilt', (seeded(i * 5 + 3) * 44 - 22).toFixed(1) + 'deg');
+        var core = shell.el('span', 'vs-core');
+        core.appendChild(shell.el('span', 'vs-glyph'));
+        star.appendChild(core);
+        sky.appendChild(star);
+      }
+
       chip('preset', draft.preset);
       chip('style', draft.style);
       chip('colour', draft.color);
       chip('motion', draft.motion);
+      chip('stars', String(count));
       chip('preview', 'this screen only');
+      paintMotionNote(bridge, still);
+    }
+
+    /* "The stars do not move" used to be unanswerable: the sky can be still because the
+       profile says so, because the visitor asked for reduced motion, or because the
+       device measured badly — and only the first two are silence. Say which applies on
+       this machine, because the preview has to be read against it. */
+    function paintMotionNote(bridge, still) {
+      motionNote.textContent = '';
+      var reason = bridge.motionReason();
+      var tv = global.VoidTv;
+      var bits = [];
+      if (still) bits.push('Motion is static in this draft: visitors get these positions with no breathing and no drift.');
+      if (reason === 'reduced-motion') {
+        bits.push('This browser asks for reduced motion, so even an animated profile previews still here and in the sky.');
+      } else if (reason === 'lowfx') {
+        bits.push('This device is in LowFX (' + lowfxLabel(tv && tv.lowfxReason ? tv.lowfxReason() : '') +
+          '). Notification stars are damped rather than stopped — about a third of the depth and roughly twice the breath — so this stage is a little livelier than that sky.');
+      } else if (!still) {
+        bits.push('Animation is live on this machine: what breathes here is what a visitor sees.');
+      }
+      for (var i = 0; i < bits.length; i++) {
+        motionNote.appendChild(shell.el('span', 'vsa-faint', bits[i]));
+        if (i < bits.length - 1) motionNote.appendChild(document.createElement('br'));
+      }
     }
 
     function paintStatus() {
       status.textContent = '';
-      if (!profile) {
+      var chosen = profile || listed(selectedId || picker.value);
+      if (!chosen) {
         status.appendChild(shell.el('span', 'vsa-faint',
           'No profile selected. The sliders edit a local draft; pick a profile to save against one.'));
         return;
       }
-      status.appendChild(shell.el('strong', 'vsa-statusline__name', profile.name));
-      status.appendChild(shell.el('span', 'vsa-tag', 'saved v' + profile.current_version));
-      status.appendChild(profile.published
-        ? shell.el('span', 'vsa-tag vsa-tag--live', 'public v' + profile.active_version)
-        : shell.el('span', 'vsa-tag vsa-tag--draft', 'nothing public yet'));
       var dirty = differs(profile);
+      status.appendChild(shell.el('strong', 'vsa-statusline__name', chosen.name));
+      if (profile) {
+        status.appendChild(shell.el('span', 'vsa-tag', 'saved v' + profile.current_version));
+        status.appendChild(profile.published
+          ? shell.el('span', 'vsa-tag vsa-tag--live', 'public v' + profile.active_version)
+          : shell.el('span', 'vsa-tag vsa-tag--draft', 'nothing public yet'));
+      } else {
+        /* The list says this profile exists, the detail request would not say what it holds.
+           "matches saved version" would be a claim nobody read, and the draft on screen is the
+           built-in default look, so say that instead. */
+        status.appendChild(shell.el('span', 'vsa-tag vsa-tag--draft', 'saved version unreadable'));
+      }
       status.appendChild(shell.el('span', dirty ? 'vsa-tag vsa-tag--dirty' : 'vsa-faint',
-        dirty ? 'unsaved preview' : 'matches saved version'));
-      if (profile.scopes && profile.scopes.length) {
+        dirty ? 'unsaved preview' : (profile ? 'matches saved version' : 'preview shows the default look')));
+      if (profile && profile.scopes && profile.scopes.length) {
         status.appendChild(shell.el('span', 'vsa-faint', 'assigned to ' + profile.scopes.join(', ')));
       }
     }
 
+    /* Dirty means "the sliders no longer show what this studio last painted". Normally that
+       baseline is the profile's saved settings; when the worker would not hand them over the
+       baseline is the default look the draft was seeded from, because the owner can still see
+       slider work on screen that a stray keystroke on the picker is about to throw away. */
     function differs(prof) {
-      var saved = prof.__saved;
-      if (!saved) return true;
+      var saved = prof && prof.__saved ? prof.__saved : API.fullSettings({});
       for (var i = 0; i < API.SETTING_KEYS.length; i++) {
         if (saved[API.SETTING_KEYS[i]] !== draft[API.SETTING_KEYS[i]]) return true;
       }
@@ -289,10 +331,28 @@
       paintStatus();
     }
 
+    function listed(id) {
+      if (!id) return null;
+      for (var i = 0; i < profileItems.length; i++) {
+        if (profileItems[i].id === id) return profileItems[i];
+      }
+      return null;
+    }
+
     function open(id, wantVersion) {
+      /* Remembered before the request: if the worker will not answer, this is still the
+         profile the owner asked for, and the preview they are looking at belongs to it. */
+      selectedId = id;
       return sig.admin.profile(id, true).then(function (result) {
         if (!result.ok) {
+          /* Paint the draft from the defaults instead of leaving an empty box, and keep the
+             picker pointed at the profile that could not be read. It used to fall back to
+             "Choose a profile…", which hid the owner's own choice and left the status line
+             claiming nothing was selected. */
+          picker.value = profile ? profile.id : (listed(id) ? id : '');
+          selectedId = picker.value;
           shell.toast(result.error, 'error');
+          render();
           return;
         }
         profile = result.data.profile;
@@ -312,7 +372,36 @@
       });
     }
 
-    picker.addEventListener('change', function () { if (picker.value) open(picker.value); });
+    /* Switching profile, or re-entering this section, reloads from the worker and drops
+       whatever the sliders hold. That used to happen silently, and an hour of tuning was
+       gone with one stray keystroke on the picker. */
+    function withDiscardGuard(then) {
+      if (!differs(profile)) return then();
+      var chosen = profile || listed(selectedId);
+      return shell.confirm('Discard this preview?',
+        (chosen ? '“' + chosen.name + '”' : 'This preview') +
+        ' has slider changes that were never saved. Loading another version throws them away.',
+        'Discard and reload').then(function (yes) {
+          if (!yes) {
+            picker.value = profile ? profile.id : selectedId;
+            render();
+            return null;
+          }
+          return then();
+        });
+    }
+
+    picker.addEventListener('change', function () {
+      if (!picker.value) {
+        /* "Choose a profile…" is a real choice: nothing reloads, so say plainly that the
+           sliders now edit an unattached draft rather than keeping the old profile's name up. */
+        selectedId = '';
+        render();
+        return;
+      }
+      var wanted = picker.value;
+      withDiscardGuard(function () { return open(wanted); });
+    });
 
     function refreshProfiles(keep) {
       return sig.admin.profiles().then(function (result) {
@@ -322,6 +411,7 @@
           return;
         }
         var items = result.data.items;
+        profileItems = items;
         picker.textContent = '';
         var ph = document.createElement('option');
         ph.value = '';
@@ -335,7 +425,9 @@
           picker.appendChild(o);
         }
         var want = keep && picker.querySelector('option[value="' + keep + '"]') ? keep : (items[0] && items[0].id);
-        if (want) open(want);
+        if (want) return open(want);
+        /* Nothing to open: repaint the draft anyway, now that the box has real pixels. */
+        render();
       });
     }
 
@@ -481,13 +573,34 @@
     buildControls();
     render();
 
-    host.__enter = function () { refreshProfiles(profile && profile.id); };
+    /* The box can be hidden when it is first built (a section not yet opened), in which
+       case its measured size is a guess. Repaint once it has real pixels. */
+    var resizeTimer = null;
+    global.addEventListener('resize', function () {
+      if (resizeTimer) global.clearTimeout(resizeTimer);
+      resizeTimer = global.setTimeout(function () {
+        resizeTimer = null;
+        paintStage();
+      }, 180);
+    });
+
+    host.__enter = function () {
+      return withDiscardGuard(function () { return refreshProfiles(profile && profile.id); });
+    };
     host.__reset = function () {
       profile = null;
+      selectedId = '';
       draft = API.fullSettings({});
       render();
     };
-    links.studio = { open: open };
+    /* Cross-section jumps ("edit in studio", "load this version") replace the draft too,
+       so they go through the same guard. Internal reloads after a save or an activate do
+       not: there the draft is exactly what the worker just accepted. */
+    links.studio = {
+      open: function (id, wantVersion) {
+        return withDiscardGuard(function () { return open(id, wantVersion); });
+      }
+    };
   }
 
   /* ------------------------------------------------------------------ */
