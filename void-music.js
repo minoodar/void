@@ -2711,6 +2711,7 @@
   function isOurs(n) {
     return n.id === 'starfield' || n.id === 'void-music-root' || n.id === 'void-music-mini' ||
       n.id === 'void-golden-modal' || n.id === 'void-golden-share' || n.id === 'void-invite' ||
+      n.id === 'void-destinations' ||
       EXT_OWNED_IDS.indexOf(n.id) >= 0 ||
       (n.classList && (n.classList.contains('space-vignette') || n.classList.contains('ai-toast-notification')));
   }

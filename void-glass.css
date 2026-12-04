@@ -10,16 +10,18 @@
   --vg-edge: rgba(255, 255, 255, .16);
   --vg-blur: 12px;
   --vg-saturation: 125%;
+  /* Night sky: a base vignette and three ambient washes, restacked per tier. */
+  --sky-base: radial-gradient(circle at 50% 42%, #050714 0%, #02030a 58%, #010208 100%);
+  --sky-wash-stats: radial-gradient(52% 40% at 90% 46%, rgba(38, 66, 110, .17), transparent 70%);
+  --sky-wash-rail: radial-gradient(46% 34% at 10% 10%, rgba(30, 48, 86, .15), transparent 70%);
+  --sky-wash-dock: radial-gradient(64% 44% at 50% 108%, rgba(122, 86, 42, .12), transparent 72%);
+  --sky-bg: var(--sky-wash-stats), var(--sky-wash-rail), var(--sky-wash-dock), var(--sky-base);
 }
 
 /* A static ambient wash gives the glass something to refract: faint indigo at
    the stats corner and the rail, faint amber under the dock. Painted once. */
 html body {
-  background:
-    radial-gradient(52% 40% at 90% 46%, rgba(38, 66, 110, .17), transparent 70%),
-    radial-gradient(46% 34% at 10% 10%, rgba(30, 48, 86, .15), transparent 70%),
-    radial-gradient(64% 44% at 50% 108%, rgba(122, 86, 42, .12), transparent 72%),
-    radial-gradient(circle at 50% 42%, #050714 0%, #02030a 58%, #010208 100%);
+  background: var(--sky-bg);
 }
 
 /* Major surfaces: translucent charcoal, silver hairline, specular top edge. */
@@ -101,12 +103,12 @@ html #void-golden-share::backdrop {
   :root {
     --vg-blur: 8px;
     --vg-saturation: 112%;
+    --sky-wash-stats: radial-gradient(52% 40% at 90% 46%, rgba(38, 66, 110, .14), transparent 70%);
+    --sky-bg: var(--sky-wash-stats), var(--sky-base);
   }
 
   html body {
-    background:
-      radial-gradient(52% 40% at 90% 46%, rgba(38, 66, 110, .14), transparent 70%),
-      radial-gradient(circle at 50% 42%, #050714 0%, #02030a 58%, #010208 100%);
+    background: var(--sky-bg);
   }
 
   html #void-galaxy-stats,
@@ -127,4 +129,135 @@ html #void-golden-share::backdrop {
     --vg-blur: 6px;
     --vg-saturation: 108%;
   }
+}
+
+/* ── Living Sky ─────────────────────────────────────────────────────────────
+   void-sky.js adds .sky-live to <html> and drives the three atmospheric layers
+   below with custom properties and state classes. Until then those layers are
+   inert, so no JavaScript — or a switched-off engine — equals the accepted
+   static sky.
+
+   The core is not one of them. The permanent black Void is the site's identity,
+   not an atmospheric effect, so its plate is unconditional: it also paints
+   before the engine boots, with void-sky.js missing, and with ?voidsky=off. The
+   sky changes; the Void remains.
+
+   The atmosphere is painted on root- and body-level pseudo-elements on purpose.
+   Music Mode hides every *element* child of <body> (void-music.css
+   "body.void-music-on > *") and void-music.js sweeps element children of <html>
+   and <body>, so a sky element would disappear the moment the interface opens —
+   taking the permanent Void with it. Pseudo layers are outside both selectors:
+   the sky and its core survive Music Mode without claiming an exception in
+   another module. */
+
+:root {
+  /* Approved core geometry — portrait 50% 40% at 92vw, landscape 50% 45% at
+     the smaller of 44vw and 95vh, r = .11 × scale. CSS min() is unavailable on
+     Chromium 70, so the ultra-wide branch is carried by an aspect-ratio media
+     query instead: 44vw > 95vh exactly when w/h > 95/44. */
+  --sky-core-cx: 50%;
+  --sky-core-cy: 40%;
+  --sky-core-scale: 92vw;
+  --sky-core-r: calc(.11 * var(--sky-core-scale));
+  --sky-fade: 42s;
+}
+
+@media (orientation: landscape) {
+  :root {
+    --sky-core-cy: 45%;
+    --sky-core-scale: 44vw;
+  }
+}
+
+@media (orientation: landscape) and (min-aspect-ratio: 95/44) {
+  :root {
+    --sky-core-scale: 95vh;
+  }
+}
+
+/* One shared full-viewport plate per sky layer. The core plate is unconditional;
+   the three atmospheric plates exist only once the engine asks for them. */
+html::before,
+html.sky-live::after,
+html.sky-live body::before,
+html.sky-live body::after {
+  content: "";
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+/* The permanent Void, topmost of the sky stack and never faded: crisp pure-black
+   interior, restrained shadow falloff, no coloured halo. It sits above the washes
+   so the atmosphere can never lighten the interior, and below every panel. The
+   selector carries no state class on purpose: switching the atmosphere off must not
+   erase the Void, and an element here would be swept by Music Mode. */
+html::before {
+  z-index: -1;
+  background-image: radial-gradient(circle at var(--sky-core-cx) var(--sky-core-cy),
+    #000 0,
+    #000 var(--sky-core-r),
+    rgba(0, 0, 0, .38) calc(var(--sky-core-r) * 1.08),
+    rgba(0, 0, 0, .16) calc(var(--sky-core-r) * 1.55),
+    rgba(0, 0, 0, 0) calc(var(--sky-core-r) * 2.6));
+}
+
+/* Listening veil — one plate, two shapes. The state classes carry the gradient,
+   .sky-veil-on carries the opacity, so a state change is always an opacity
+   transition and never a jump. Podcast is the flatter, shallower dim. */
+html.sky-live body::after {
+  z-index: -2;
+  opacity: 0;
+  transition: opacity 2.4s cubic-bezier(.4, 0, .2, 1);
+}
+html.sky-live.sky-music body::after {
+  background-image: radial-gradient(120% 92% at 50% 45%,
+    rgba(2, 4, 11, .30) 0%, rgba(2, 4, 11, .62) 52%, rgba(1, 2, 6, .86) 100%);
+}
+html.sky-live.sky-podcast body::after {
+  background-image: linear-gradient(180deg,
+    rgba(3, 5, 12, .40) 0%, rgba(2, 3, 9, .52) 100%);
+}
+html.sky-live.sky-veil-on body::after {
+  opacity: 1;
+}
+/* Direct Music↔Podcast handoff: the gradient under an opaque veil would swap
+   instantly, so the plate is cleared at a short duration first. Correctness
+   never depends on this completing — it is polish, not state. */
+html.sky-live.sky-veil-swap body::after {
+  transition-duration: .9s;
+}
+
+/* Two atmospheric buffers. The engine writes one background string into the
+   hidden plate; a single opacity transition carries the sky to it. Nothing is
+   redrawn per frame and no gradient is ever interpolated. */
+html.sky-live::after {
+  z-index: -3;
+  background-image: var(--sky-wash-a, none);
+  opacity: 0;
+  transition: opacity var(--sky-fade) linear;
+}
+html.sky-live.sky-a::after {
+  opacity: 1;
+}
+html.sky-live body::before {
+  z-index: -4;
+  background-image: var(--sky-wash-b, none);
+  opacity: 0;
+  transition: opacity var(--sky-fade) linear;
+}
+html.sky-live.sky-b body::before {
+  opacity: 1;
+}
+
+/* Reduced motion, TV and lowfx: no dissolve is available (void-tv.css forces
+   transition-duration: .01ms !important on everything), so the engine asks for
+   the states directly and every value above stands on its own. */
+html.sky-nofade.sky-live::after,
+html.sky-nofade.sky-live body::before,
+html.sky-nofade.sky-live body::after {
+  transition: none;
 }

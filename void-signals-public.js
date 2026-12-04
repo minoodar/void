@@ -1306,13 +1306,22 @@
      Mounting on document.body instead puts the layer under the galaxy surface, so a
      real click lands on #void-god-galaxy rather than the star — and body.void-music-on
      force-hides every direct body child outside its allowlist. */
-  /* The music engine builds #void-music-root when the Galaxy view opens, which can be
-     after this layer boots, so the layer starts on body if it must and moves into the
-     container as soon as it exists. */
+  /* The container is a host only while it is *rendered*. void-music.js builds
+     #void-music-root on the first Galaxy open and gives it [hidden] again on exit, and
+     void-music.css turns [hidden] into display:none — which takes the whole subtree,
+     stars included, out of the page and out of the tab order, so a visitor in the silent
+     sky would find an empty Galaxy. The layer therefore follows the container's rendered
+     state in both directions, which is the rule void-support.js already applies to its
+     dialog. */
+  function galaxyHost() {
+    var root = doc.getElementById('void-music-root');
+    return (root && !root.hidden) ? root : null;
+  }
+
   function ensureMount() {
     var host = state.host, root;
     if (!host) return false;
-    root = doc.getElementById('void-music-root');
+    root = galaxyHost();
     var want = root || doc.body;
     if (host.parentNode === want) return false;
     if (root) removeClass(host, 'vs-layer--body'); else addClass(host, 'vs-layer--body');
@@ -1328,10 +1337,13 @@
      child outside its allowlist — so the visitor would have an open dialog that paints
      under the Galaxy, takes no click, and cannot even be closed. Re-parenting a modal
      dialog inside the same document keeps its place in the top layer and keeps it open,
-     which is what makes this a move rather than a reopen. */
+     which is what makes this a move rather than a reopen. The trip works both ways: when
+     the container stops rendering, a dialog left inside it would be invisible and
+     unclosable, and the layer only sits on <body> while Music mode is off, so nothing is
+     sweeping body children at that moment. */
   function rehostSurfaces() {
     var host = (state.host && state.host.parentNode) || null, nodes, i, moved = 0, focus;
-    if (!host || host === doc.body) return 0;
+    if (!host) return 0;
     nodes = doc.querySelectorAll('dialog.vs-reveal, dialog.vs-transfer, dialog.vs-import');
     for (i = 0; i < nodes.length; i++) {
       if (nodes[i].parentNode === host) continue;
@@ -1348,13 +1360,14 @@
   }
 
   function mountHost() {
-    var host = doc.getElementById(LAYER_ID);
+    var host = doc.getElementById(LAYER_ID), root;
     if (host) {
       state.host = host;
-      state.mount = host.parentNode === doc.getElementById('void-music-root') ? 'galaxy' : 'body';
+      state.mount = host.parentNode === galaxyHost() ? 'galaxy' : 'body';
+      ensureMount();
       return host;
     }
-    var root = doc.getElementById('void-music-root');
+    root = galaxyHost();
     host = el('div', 'vs-layer' + (root ? '' : ' vs-layer--body'));
     host.id = LAYER_ID;
     host.setAttribute('role', 'group');
@@ -1852,6 +1865,35 @@
     }, RESIZE_DEBOUNCE_MS);
   }
 
+  /* Entering the Galaxy broadcasts after the container is already visible, so the layer
+     can move in on the event. Exiting does not: exit() clears body.void-music-on at once
+     but only sets root.hidden when its leaving transition lands, with no event after it.
+     Watching that one attribute brings the stars back without a timer that would have to
+     guess the transition's length, and it stands down as soon as the layer is where it
+     belongs. */
+  function watchContainer() {
+    var root;
+    if (!global.MutationObserver || state.containerWatch) return;
+    root = doc.getElementById('void-music-root');
+    if (!root) return;
+    state.containerWatch = new global.MutationObserver(function () {
+      if (ensureMount()) syncStars();
+      if (state.host && state.host.parentNode === galaxyHost() && state.containerWatch) {
+        state.containerWatch.disconnect();
+        state.containerWatch = null;
+      }
+    });
+    try {
+      state.containerWatch.observe(root, { attributes: true, attributeFilter: ['hidden'] });
+    } catch (e) {
+      state.containerWatch = null;
+    }
+  }
+
+  function onMusicMode(e) {
+    if (e && e.detail && e.detail.open) syncStars(); else watchContainer();
+  }
+
   function start(opts) {
     opts = opts || {};
     if (state.started) return state;
@@ -1877,6 +1919,7 @@
        Music is already running. */
     on(global, 'voidmusic:playing', syncPresentation, state.layerListeners);
     on(global, 'voidmusic:ownerchange', syncPresentation, state.layerListeners);
+    on(global, 'voidmusic:mode', onMusicMode, state.layerListeners);
     syncPresentation();
     on(global, 'resize', onResize, state.layerListeners);
     on(global, 'online', function () { loadFeed(true); }, state.layerListeners);
@@ -1889,6 +1932,7 @@
        then paints under that root (z-index 1000) and stops receiving clicks, so
        one observer moves it into the container as soon as the container exists. */
     if (global.MutationObserver && doc.body && state.mount !== 'galaxy') {
+      watchContainer();
       state.galaxyWatch = new global.MutationObserver(function () {
         if (!ensureMount()) return;
         /* One job only: follow the layer into the container, then stand down. Leaving an
@@ -1937,6 +1981,10 @@
     if (state.galaxyWatch) {
       state.galaxyWatch.disconnect();
       state.galaxyWatch = null;
+    }
+    if (state.containerWatch) {
+      state.containerWatch.disconnect();
+      state.containerWatch = null;
     }
     clearBucket(state.layerListeners);
     clearBucket(state.transferListeners);
