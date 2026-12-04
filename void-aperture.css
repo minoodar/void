@@ -1,0 +1,161 @@
+/* Aperture Filaments — sandbox layer styles. Prototype only; never imported by
+   any worktree file. Two things live here: the corona canvas position and the
+   sandbox control panel. Neither restyles the approved sky or the Void core. */
+
+/* The identity is painted inside the black aperture, so it has to survive the layer that
+   paints the aperture: .vm-viz composites an opaque black sphere inside #void-music-root
+   (z-index 1000) exactly where the Void is, which erases anything below it. At 1001 this
+   canvas draws onto the black sphere the production visualizer itself produced, and the
+   permanent Void plate (html::before) is untouched. pointer-events:none keeps every click
+   going to the interface underneath. */
+#void-aperture {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 1001;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+}
+html.ap-live #void-aperture {
+  opacity: 1;
+}
+html.ap-lowfx #void-aperture {
+  transition: none;
+}
+
+/* ── Revision B §1: the atmosphere plate ─────────────────────────────────────
+   The Living Sky engine writes --sky-base and --sky-wash-a/-b as inline styles on the root, so a
+   sandbox stylesheet cannot restyle the base plate without !important — which would freeze the
+   phase drift that makes the sky "living". Instead this plate is additive, and its place in the
+   stack is chosen from the production rules it has to sit between:
+
+     canvas background   html body { background: var(--sky-bg) }   (void-glass.css:24)
+     z-index -4          body::before  = wash buffer B              (void-glass.css:245)
+     z-index -3          html::after   = wash buffer A              (void-glass.css:239)
+     z-index -3 (here)   this plate    = plum/aubergine + blue-violet strata, above both washes
+     z-index -2          body::after   = the music/podcast veil     (void-glass.css:207)
+     z-index -1          html::before  = the permanent pure-black Void
+
+   -3 with the plate later in tree order than html::after puts it above wash A and below the veil,
+   so audio still dims the whole sky, and the core plate stays unconditionally above this layer:
+   nothing painted here can lighten the interior of the Void. */
+#aperture-atmos {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  /* A canvas is a replaced element: inset alone does not stretch it, it keeps its intrinsic
+     (backing-store) size, which here is half the viewport by design. Without these two lines the
+     plate covered only the upper-left quarter and the revision measured as a no-op. */
+  width: 100%;
+  height: 100%;
+  z-index: -3;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.6s ease;
+}
+html.ap-atmos #aperture-atmos {
+  opacity: 1;
+}
+html.ap-lowfx #aperture-atmos {
+  transition: none;
+}
+
+/* ── Sandbox controls: clearly not production chrome ─────────────────────── */
+/* Parked bottom-left on purpose. The production rails live on the right edge (#void-topnav sits at
+   x1362 y300 in a 1424px viewport, with vm-corner and the identity stack above it), and a 268px
+   instrument pinned bottom-right lay directly on top of the square trigger, so the owner could not
+   click it in the preview. ?apanel=right restores the old anchor. */
+#ap-panel {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 9999;
+  width: 268px;
+  box-sizing: border-box;
+  /* The panel holds ~1300px of controls; 74vh of that was unreachable without hunting for the
+     scrollbar, and wheeling here used to drive the page behind it. */
+  max-height: calc(100vh - 28px);
+  overscroll-behavior: contain;
+  overflow: auto;
+  padding: 12px 13px 13px;
+  border-radius: 12px;
+  background: rgba(6, 8, 16, .82);
+  border: 1px solid rgba(212, 175, 96, .26);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .52);
+  color: #cfd6e6;
+  font: 12px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  pointer-events: auto;
+}
+#ap-panel h4 {
+  margin: 0 0 2px;
+  font-size: 11px;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  color: #d4af60;
+}
+#ap-panel .ap-note {
+  margin: 0 0 9px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #8b93a7;
+}
+#ap-panel .ap-grp {
+  margin: 0 0 10px;
+  padding: 0 0 9px;
+  border-bottom: 1px solid rgba(207, 214, 230, .10);
+}
+#ap-panel .ap-grp:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+#ap-panel .ap-lbl {
+  display: block;
+  margin: 0 0 5px;
+  font-size: 10px;
+  letter-spacing: .10em;
+  text-transform: uppercase;
+  color: #798093;
+}
+#ap-panel button {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  margin: 0 4px 4px 0;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(207, 214, 230, .18);
+  background: rgba(207, 214, 230, .06);
+  color: #cfd6e6;
+  font: inherit;
+  cursor: pointer;
+}
+#ap-panel button:hover { background: rgba(207, 214, 230, .12); }
+#ap-panel button[aria-pressed="true"] {
+  border-color: rgba(212, 175, 96, .62);
+  background: rgba(212, 175, 96, .16);
+  color: #f0dcae;
+}
+#ap-panel .ap-read {
+  margin: 0;
+  font: 10px/1.5 ui-monospace, Consolas, monospace;
+  color: #8b93a7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#ap-panel .ap-tag {
+  display: inline-block;
+  margin: 0 0 8px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(212, 175, 96, .14);
+  border: 1px solid rgba(212, 175, 96, .34);
+  color: #e6cd96;
+  font-size: 9.5px;
+  letter-spacing: .10em;
+  text-transform: uppercase;
+}
+#ap-panel.ap-min {
+  width: auto;
+  max-height: none;
+  overflow: visible;
+}
+#ap-panel.ap-min .ap-body { display: none; }
+
+/* The old bottom-right anchor, kept available: ?apanel=right. */
+html.ap-panel-right #ap-panel { right: 14px; left: auto; }
