@@ -1774,5 +1774,11 @@
        here. -->
   <link rel="stylesheet" href="void-identity.css?v=20261130c">
   <script src="void-identity.js?v=20261130c" defer></script>
+  <!-- Aperture identity layer: only the host is loaded. It is OFF by default and
+       injects void-aperture.css + void-filaments.js + void-aperture.js itself when the
+       visitor opts in with ?aperture=1; with no opt-in it touches no DOM and starts no timer.
+       The host also measures the permanent black Void disc and hands the layer its exact
+       centre and radius, so the identity is inscribed in the disc rather than near it. -->
+  <script src="void-aperture-host.js?v=20261204b" defer></script>
 </body>
 </html>
