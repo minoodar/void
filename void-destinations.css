@@ -1,0 +1,236 @@
+/* Void — creator and destination menu.
+   Opened from the square rail mark. Three entries and no more: the creator's
+   GitHub page, the Support / Donate panel, and the external Zarbang storefront.
+   Both external destinations are plain links — no frame, no remote script, no
+   store asset or credential ever loads inside Void — so the storefront stays a
+   separate website and the Support panel stays owned by void-support.js.
+
+   Self-contained on purpose (same rule the Support panel follows): it borrows the
+   shared glass tokens when they are present but never depends on another panel's
+   stylesheet. Opacity-only entrance, because a transform on a top-layer dialog can
+   offset hit-testing while the animation is in flight. */
+
+#void-destinations,
+#void-destinations *,
+#void-destinations *::before,
+#void-destinations *::after { box-sizing: border-box; }
+
+#void-destinations {
+  --vd-gold: 251, 191, 36;
+  --vd-silver: 235, 240, 245;
+  --vd-line: var(--vg-line, rgba(255, 255, 255, .14));
+  --vd-edge: var(--vg-edge, rgba(255, 255, 255, .16));
+  width: calc(100vw - 28px);
+  width: min(330px, calc(100vw - 28px));
+  max-height: 80vh;
+  max-height: 80dvh;
+  margin: auto;
+  padding: 0;
+  /* Defensive, not load-bearing: a top-layer window whose ancestor is
+     click-through inherits the refusal and becomes unclosable. The panel claims
+     its own hits back so it works from any mount point. */
+  pointer-events: auto;
+  border: 1px solid var(--vd-line);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02) 30%, rgba(255, 255, 255, 0) 58%),
+    linear-gradient(180deg, rgba(9, 12, 18, .965) 0%, rgba(5, 7, 12, .975) 100%);
+  box-shadow: inset 0 1px 0 var(--vd-edge), 0 30px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .18);
+  color: rgba(250, 252, 255, .96);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  overflow: hidden;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+#void-destinations[open] { display: block; animation: vdIn .24s cubic-bezier(.22, 1, .36, 1); }
+#void-destinations::backdrop { background: rgba(2, 3, 8, .62); }
+@keyframes vdIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html:not(.void-lowfx) #void-destinations {
+    -webkit-backdrop-filter: blur(var(--vg-blur, 12px)) saturate(var(--vg-saturation, 125%));
+    backdrop-filter: blur(var(--vg-blur, 12px)) saturate(var(--vg-saturation, 125%));
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  #void-destinations { background: linear-gradient(180deg, rgba(9, 12, 18, .985), rgba(5, 7, 12, .99)); }
+  #void-destinations::backdrop { background: rgba(2, 3, 8, .82); }
+}
+
+.void-destinations__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  max-height: inherit;
+  padding: 17px 17px max(15px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--vd-silver), .30) rgba(var(--vd-silver), .05);
+}
+.void-destinations__panel::-webkit-scrollbar { width: 6px; }
+.void-destinations__panel::-webkit-scrollbar-track { border-radius: 999px; background: rgba(var(--vd-silver), .05); }
+.void-destinations__panel::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(var(--vd-silver), .28); }
+
+.void-destinations__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.void-destinations__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .015em;
+  color: rgba(250, 252, 255, .97);
+}
+.void-destinations__title::before {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  margin-right: 9px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(var(--vd-gold), .85), rgba(var(--vd-gold), .22));
+  vertical-align: -1px;
+}
+.void-destinations__close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin: -2px -6px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vd-silver), .72);
+  font: 18px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  cursor: pointer;
+  transition: color .18s ease, background .18s ease;
+}
+.void-destinations__close:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vd-silver), .08); }
+.void-destinations__close:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
+
+/* One column of three, each row a real link or button so pointer, keyboard and
+   remote all reach it the same way. */
+.void-destinations__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.void-destinations__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  margin: 0;
+  padding: 11px 13px;
+  border: 1px solid rgba(var(--vd-silver), .13);
+  border-radius: 14px;
+  background: rgba(2, 4, 8, .42);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
+  color: rgba(250, 252, 255, .95);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+.void-destinations__row:hover {
+  border-color: rgba(var(--vd-gold), .42);
+  background: linear-gradient(180deg, rgba(var(--vd-gold), .13), rgba(var(--vd-gold), .05));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 6px 20px rgba(var(--vd-gold), .10);
+}
+.void-destinations__row:active { background: rgba(var(--vd-silver), .10); }
+.void-destinations__row:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
+
+.void-destinations__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(var(--vd-gold), .26);
+  border-radius: 10px;
+  background: radial-gradient(120% 120% at 30% 20%, rgba(var(--vd-gold), .15), rgba(var(--vd-gold), .04));
+  color: rgba(255, 228, 168, .95);
+}
+.void-destinations__icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.void-destinations__text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.void-destinations__name { font-size: 13.5px; font-weight: 600; letter-spacing: .02em; }
+.void-destinations__sub {
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(var(--vd-silver), .48);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* External marker: the row says where it goes, the glyph says it leaves. */
+.void-destinations__out {
+  flex: none;
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: rgba(var(--vd-silver), .42);
+}
+.void-destinations__out svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.void-destinations__note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(var(--vd-silver), .5);
+}
+
+/* Away from the wide centre of the Galaxy: the menu belongs to the right-hand
+   rail, so it docks beside it and leaves the Void visible. Below that width the
+   window has no room to spare and stays centred like every other panel. */
+@media (min-width: 900px) and (min-height: 520px) {
+  #void-destinations {
+    margin: auto calc(80px + env(safe-area-inset-right, 0px)) auto auto;
+  }
+}
+
+@media (max-width: 420px) {
+  #void-destinations { width: calc(100vw - 20px); border-radius: 16px; }
+  .void-destinations__panel { padding: 15px 14px max(13px, calc(env(safe-area-inset-bottom, 0px) + 11px)); gap: 11px; }
+  .void-destinations__row { min-height: 54px; padding: 10px 12px; }
+}
+@media (max-width: 344px) {
+  .void-destinations__sub { display: none; }
+}
+@media (max-height: 560px) {
+  #void-destinations { max-height: 92vh; max-height: 92dvh; }
+  .void-destinations__note { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #void-destinations[open] { animation: none; }
+  .void-destinations__row, .void-destinations__close { transition: none; }
+}
