@@ -1845,6 +1845,13 @@
   <!-- Living Sky engine: local clock, bounded atmospheric drift and the three
        listening states, read only through the public APIs of the modules it
        observes. It owns no audio, no queue and no player state. -->
-  <script src="void-sky.js?v=20261201" defer></script>
+  <script src="void-sky.js?v=20261205a" defer></script>
+  <!-- Idle sky variants: one of four ambient backdrops (Breathing Sky, Living
+       Currents, Awake Sky, Organic Layers) is chosen at random per page
+       opening — never the same twice in a row — and stays for the whole
+       session. It yields only to active Music, while Podcast keeps it. No UI.
+       ?voidsky=off disables the sky; ?skyvariant=<name> pins one for
+       inspection. Remove this tag (and the file) to retire the feature. -->
+  <script src="void-sky-variants.js?v=20261205c" defer></script>
 </body>
 </html>
