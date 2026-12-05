@@ -30,6 +30,7 @@
   var FADE_MS = 3000;
   var DRAW_MS = 80;        /* ~12 Hz: the ribbons travel well under a pixel a frame */
   var BREATH_S = 53;       /* one slow, continuous swell of intensity */
+  var STILL_T = 8.4;       /* the moment the still frame is taken from */
 
   function param(name) {
     try {
@@ -51,11 +52,11 @@
   global.VoidSkyVariants = {
     version: VERSION,
     design: DESIGN,
-    lines: 5,
     active: function () { return running; },
     debug: function () {
       return {
         version: VERSION, design: running ? DESIGN : null,
+        lines: running ? RIBBONS.length : 0,
         built: !!root, canvas: cv ? (cv.width + 'x' + cv.height) : null,
         opacity: root ? root.style.getPropertyValue('opacity') : '',
         suppressed: root ? suppressed() : true,
@@ -180,6 +181,8 @@
     root.appendChild(cv);
     try { ctx = cv.getContext('2d'); } catch (e) { ctx = null; }
     sizeCanvas();
+    /* Draw once before the first fade: a throttled rAF must not show an empty frame. */
+    if (ctx) { drawCurrents(ctx, cv.width, cv.height, flat() ? STILL_T : performance.now() / 1000); }
 
     doc.documentElement.appendChild(root);
     keepAlive(root);
@@ -277,7 +280,7 @@
   /* Reduced motion, TV and lowfx already suppress the sky's own dissolves; the
      ribbons draw one still frame instead of running a loop. */
   function drawStill() {
-    if (ctx) { drawCurrents(ctx, cv.width, cv.height, 8.4); }
+    if (ctx) { drawCurrents(ctx, cv.width, cv.height, STILL_T); }
   }
 
   function syncLoop() {
@@ -297,6 +300,10 @@
     if (!ctx || doc.hidden || suppressed()) { return; }
     if (ts - lastDraw >= DRAW_MS) {
       lastDraw = ts;
+      /* A resize event can arrive with a stale innerWidth, so the box is re-checked
+         where it costs nothing: two integer reads, and only a size change clears
+         the buffer — the draw below always refills it in the same task. */
+      sizeCanvas();
       draws++;
       drawCurrents(ctx, cv.width, cv.height, ts / 1000);
     }
@@ -309,7 +316,10 @@
     resizeT = setTimeout(function () {
       resizeT = 0;
       sizeCanvas();
-      if (flat()) { drawStill(); }
+      /* Resizing clears the buffer. Repaint in the same task rather than waiting for
+         the next frame: where rAF is throttled (a backgrounded tab, a TV, an old
+         Chromium) the sky would otherwise sit visibly empty until it arrives. */
+      if (ctx) { drawCurrents(ctx, cv.width, cv.height, flat() ? STILL_T : performance.now() / 1000); }
       update(false);
     }, 250);
   }
@@ -322,6 +332,12 @@
   }
   doc.addEventListener('visibilitychange', function () { update(false); });
   global.addEventListener('resize', onResize, { passive: true });
+  /* A resize event can arrive before innerWidth has settled — an orientation change
+     on a phone reports the old box — and nothing else re-triggers it. The visual
+     viewport fires again once the layout is final. */
+  if (global.visualViewport && global.visualViewport.addEventListener) {
+    global.visualViewport.addEventListener('resize', onResize, { passive: true });
+  }
   global.addEventListener('podcast:playing', function (e) {
     podcastFlag = !!(e && e.detail && e.detail.playing);
     update(false);
