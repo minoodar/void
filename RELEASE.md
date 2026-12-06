@@ -62,15 +62,23 @@ sky. The row is `ON DELETE CASCADE` from `signal_visitors`, so deleting an ident
 deletes its shelf. It is represented in `schema.sql`, so a fresh database (Path A)
 needs only `schema.sql`; a legacy database (Path B) replays this file last.
 
-**Either release order is safe.** The Worker probes `sqlite_master` for the table
-(cached ten minutes) and, when it is missing, mints the transfer exactly as it did
-before with no shelf attached. So the frontend never sees a failed transfer because
-the backend is one migration ahead or behind — but the feature only does something
-once both the migration and the Worker are in place.
+**Publish Pages last.** Nothing breaks in the other orders — the Worker probes
+`sqlite_master` for the table (cached ten minutes) and mints the transfer exactly as
+before when it is missing, and a Worker from before the feature simply ignores the
+extra request field — but a frontend that runs ahead of the backend would be
+showing visitors a code that cannot carry anything. So the order is: **migration →
+Worker deploy → Pages**. The frontend never claims a shelf is riding along until
+the Worker's own answer says `attached: true`, and the identity panel says the same,
+so a half-released backend degrades to yesterday's transfer rather than to a wrong
+promise.
 
 The shelf rides the **existing** ticket: no new secret, no new endpoint on the public
-host, and no extra request from the visitor's point of view. The payload is the
-snapshot `podcast-store.js` already keeps — show titles, feed and cover URLs, cached
+host, and no extra request from the visitor's point of view. An export carries one of
+three answers about the shelf — the snapshot, nothing (older client, or a device that
+knows it has no shows: both retire the stored snapshot), or `library_state:
+"unavailable"` for a device that could not read its own library, which leaves that
+snapshot alone. The payload is the snapshot `podcast-store.js` already keeps — show
+titles, feed and cover URLs, cached
 episode descriptions, ordering, queue, progress, saved episodes, speed and volume. It
 is metadata only: a field whitelist whose URL slots accept absolute `http(s)` links
 with no credentials, so a `data:` document (how audio smuggles itself into JSON) is

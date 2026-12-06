@@ -28,6 +28,12 @@ let failMode = 'off';
    a re-read can only be caught by a fixture able to keep that read waiting; the ticket
    and the writes are never lagged, so what is slow is exactly what is being measured. */
 let readLag = 0;
+/* Two fixtures the shelf flow needs in order to be tested against a real backend rather
+   than only against a cooperative one: a way to keep the acknowledgement waiting (so a
+   page that waits on it can be caught out), and a way to stand up a Worker from before
+   the feature, which mints a ticket but has no idea what podcast_library means. */
+let libraryLag = 0;
+let shelfSupported = true;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let writes = [];
 
@@ -220,7 +226,8 @@ async function visitorExport(req, res) {
   const identityId = identityOf(req);
   if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
   const body = await readBody(req);
-  const shelf = body && body.podcast_library;
+  const shelf = shelfSupported && body ? body.podcast_library : null;
+  const state = shelfSupported && body && body.library_state ? String(body.library_state) : '';
   /* A body that carries no library at all is an older client and changes nothing. A body
      that carries an empty one is a device saying "I have no shows", which retires the
      snapshot a previous export attached — the same split worker.js makes. */
@@ -240,21 +247,35 @@ async function visitorExport(req, res) {
       transfers[c].used_at = now();
     }
   });
-  let podcast;
-  if (normalized) {
+  let podcast = null;
+  if (!shelfSupported) {
+    /* A Worker from before the feature: it reads no shelf field, stores nothing, and
+       answers with no podcast key at all. Any snapshot already filed is nobody's
+       business here, so it is left exactly where it is. */
+  } else if (normalized) {
     libraries[identityId] = {
       payload: normalized, expires_at: transfers[code].expires_at, delivered_at: null
     };
     podcast = { attached: true, shows: Object.keys(normalized.shows || {}).length || (normalized.subscriptions || []).length };
+  } else if (state === 'unavailable') {
+    /* The Worker's third answer: a device that could not read its own shelf says nothing
+       about the snapshot it filed earlier, so that one stays where it is. */
+    podcast = { attached: false, reason: 'unavailable', cleared: false };
   } else {
     const cleared = !!libraries[identityId];
     delete libraries[identityId];
     podcast = sent ? { attached: false, reason: normalized === null ? 'empty' : 'not_sent', cleared: cleared }
                    : { attached: false, reason: 'not_sent' };
   }
-  writes.push({ kind: 'export', identity_id: identityId, code: code, shows: podcast.shows || 0 });
-  return json(res, 201, { ok: true, transfer_code: code, expires_at: transfers[code].expires_at,
-    server_time: now(), podcast: podcast });
+  writes.push({
+    kind: 'export', identity_id: identityId, code: code, shows: (podcast && podcast.shows) || 0,
+    /* Which of the three answers this export actually was, so a test can say
+       "the snapshot survived an unavailable export" instead of guessing from the table. */
+    state: !shelfSupported ? 'unsupported' : (normalized ? 'sent' : (state === 'unavailable' ? 'unavailable' : (sent ? 'empty' : 'not_sent')))
+  });
+  const answer = { ok: true, transfer_code: code, expires_at: transfers[code].expires_at, server_time: now() };
+  if (podcast) answer.podcast = podcast;
+  return json(res, 201, answer);
 }
 
 /* POST /signals/visitor/library — the destination's own door onto its own shelf, for the
@@ -263,6 +284,7 @@ async function visitorLibrary(req, res) {
   const identityId = identityOf(req);
   if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
   const body = await readBody(req);
+  if (libraryLag) await sleep(libraryLag);
   const action = body && body.action === 'ack' ? 'ack' : 'read';
   const row = libraries[identityId];
   if (action === 'ack') {
@@ -675,6 +697,9 @@ const server = createServer(async (req, res) => {
     server.log = [];
     failMode = 'off';
     readLag = 0;
+    libraryLag = 0;
+    shelfSupported = true;
+    libraries = {};
     visitors = {};
     credentials = {};
     transfers = {};
@@ -686,7 +711,14 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/__lag') {
     readLag = Math.max(0, Math.min(60000, Number(url.searchParams.get('ms')) || 0));
-    return json(res, 200, { ok: true, readLag });
+    if (url.searchParams.has('library')) {
+      libraryLag = Math.max(0, Math.min(60000, Number(url.searchParams.get('library')) || 0));
+    }
+    return json(res, 200, { ok: true, readLag, libraryLag });
+  }
+  if (path === '/__shelf') {
+    shelfSupported = url.searchParams.get('state') !== 'off';
+    return json(res, 200, { ok: true, shelfSupported });
   }
   if (path === '/__seed') {
     const b = await readBody(req);

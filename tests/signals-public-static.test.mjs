@@ -16,6 +16,7 @@ const indexHtml = readFileSync(join(root, 'index.html'), 'utf8');
 const adminSource = readFileSync(join(root, 'void-admin.js'), 'utf8');
 const adminJs = readFileSync(join(root, 'void-signals-admin.js'), 'utf8');
 const adminCss = readFileSync(join(root, 'void-signals-admin.css'), 'utf8');
+const identitySource = readFileSync(join(root, 'void-identity.js'), 'utf8');
 
 let passed = 0;
 let failed = 0;
@@ -639,6 +640,7 @@ function scanAnswers(over) {
   const imported = [];
   const SKY = { status: 200, body: { ok: true, version: 7, messages: [], profiles: {}, assignments: {} } };
   let stateReads = 0;
+  let libraryReads = 0;
   return {
     imported,
     respond: (url) => {
@@ -650,6 +652,14 @@ function scanAnswers(over) {
       if (/\/signals\/visitor\/export$/.test(u)) {
         return (typeof rules.export === 'function' ? rules.export() : rules.export) ||
           { status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000 } };
+      }
+      /* The shelf's own door: the confirmation that deletes the cloud copy and the later
+         read that retries a failed write. A rule may answer it, refuse it, hold it back or
+         never answer at all, because whether a visitor is told their scan worked may not
+         depend on this request. */
+      if (/\/signals\/visitor\/library$/.test(u)) {
+        return (typeof rules.library === 'function' ? rules.library(++libraryReads) : rules.library) ||
+          { status: 200, body: { ok: true, action: 'ack', cleared: true, server_time: 1 } };
       }
       if (/\/signals\/visitor$/.test(u)) return rules.issue || { status: 201, body: { ok: true, identity_id: ID, visitor_token: TOK } };
       /* An empty sky on purpose: FEED_PAYLOAD is declared further down this file and
@@ -1538,6 +1548,10 @@ async function loadBoth(opts) {
     };
   }
   if (want.qrcode) env.qrcode = want.qrcode;
+  /* A page with the podcast transfer module on it. Tests that say nothing about a shelf go on
+     not having one, which is also the honest shape of the question: the layer has to work on a
+     build where this module never arrived. */
+  if (want.shelf) env.VoidPodcastTransfer = want.shelf;
   if (want.clock) {
     const clock = want.clock;
     const HostDate = Date;
@@ -1862,6 +1876,166 @@ await test('admin copy describes the galaxy feed, never a visitor notification c
   /* The admin section keeps its own name; it must not be described as visitor-facing. */
   assert(/'Notification management'/.test(adminJs),
     'the admin section is still called Notification management (an admin tool, not a public surface)');
+});
+
+/* ---------------- J. the shelf on a transfer: what may be claimed, and when ----------------
+   The corrections this section covers are all questions about a promise: whether the visitor's
+   answer waits for a request the transport has no timeout for, whether a page repeats a promise
+   the Worker never made, and whether "I could not look" is being reported as "there is nothing
+   here". None of that needs a browser to be asked precisely. */
+
+const SHELF = { schemaVersion: 1, shows: { 'feed-1a2b3c4d': { title: 'Divan', feedUrl: 'https://rss.example.org/f.xml' } } };
+const QR_STUB = () => () => ({ addData() {}, make() {}, getModuleCount: () => 21, isDark: () => false });
+const IMPORT_SHELF = { status: 200, body: Object.assign({}, IMPORT_MINT.body, { podcast_library: SHELF }) };
+
+function shelfStub(over) {
+  const w = over || {};
+  const log = { collected: 0, wrote: 0, holds: 0, clears: 0 };
+  let held = null;
+  const answer = w.collect === undefined ? { ok: true, payload: SHELF, reason: 'sent', shows: 1, signature: 'ab'.repeat(32) } : w.collect;
+  return {
+    log: log,
+    held: () => held,
+    collect: function () {
+      log.collected++;
+      if (answer === 'throw') throw new Error('probe: collect exploded');
+      if (answer === 'reject') return Promise.reject(new Error('probe: collect rejected'));
+      return Promise.resolve(answer);
+    },
+    restore: function () {
+      log.wrote++;
+      return w.write === false ? Promise.resolve({ ok: false, error: 'no-store' })
+        : Promise.resolve({ ok: true, added: { shows: 1, episodes: 0 } });
+    },
+    setPending: function (p) { log.holds++; held = p; },
+    clearPending: function () { log.clears++; held = null; },
+    pending: function () { return held; }
+  };
+}
+
+function lastBody(page, path) {
+  const hits = page.requests.filter((q) => {
+    const re = new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+    return re.test(q.url);
+  });
+  if (!hits.length) return null;
+  try { return JSON.parse(hits[hits.length - 1].init.body); } catch (e) { return null; }
+}
+
+function noteOf(page) {
+  /* The warning paragraph shares the note class, so the sentence about what a scan carries is
+     found by excluding it rather than by counting nodes. */
+  const all = nodeWith(page.dom, 'vs-transfer__note')
+    .filter((n) => (' ' + n.className + ' ').indexOf('vs-transfer__warn') < 0);
+  return String(all.length ? all[all.length - 1].textContent : '');
+}
+
+async function scanWith(shelf, rules) {
+  const page = await loadBoth(Object.assign({
+    href: 'https://minoodar.github.io/void/#visitor=' + SCAN_CODE,
+    stored: {}, shelf: shelf
+  }, rules ? { respond: scanAnswers(rules).respond } : {}));
+  await settle();
+  await settle();
+  return page;
+}
+
+async function exportWith(shelf, answer) {
+  const page = await loadBoth({
+    stored: { [KEY]: TOK }, shelf: shelf, qrcode: QR_STUB(),
+    respond: scanAnswers({ export: answer }).respond
+  });
+  const r = await page.P.exportIdentity(true);
+  await settle();
+  return { page: page, r: r, note: noteOf(page), body: lastBody(page, '/signals/visitor/export') };
+}
+
+await test('a scan is confirmed on the write it proved, not on an acknowledgement the cloud never returns', async () => {
+  const shelf = shelfStub();
+  const page = await scanWith(shelf, { library: { hangs: true }, import: IMPORT_SHELF });
+  equal(shelf.log.wrote, 1, 'the library was never written to this device');
+  equal(titleOf(page.dom), 'Linked',
+    'a request that never answered decided whether the visitor was told their scan worked');
+  assert(/podcasts came with it/i.test(linesOf(page.dom)), 'the answer says nothing about the shows: ' + linesOf(page.dom));
+  equal(shelf.log.clears, 0, 'a confirmation that never came back released the held payload');
+  equal(shelf.log.holds, 0, 'a write that succeeded was recorded as a failure');
+  page.P.stop();
+});
+
+await test('the acknowledgement is still sent, and one the cloud refuses puts the payload back', async () => {
+  const shelf = shelfStub();
+  const page = await scanWith(shelf, { library: { status: 503, body: { ok: false, error: 'unavailable' } }, import: IMPORT_SHELF });
+  const ack = lastBody(page, '/signals/visitor/library');
+  equal(ack && ack.action, 'ack', 'no confirmation was ever attempted: the cloud copy would outlive the transfer');
+  equal(titleOf(page.dom), 'Linked', 'a refused confirmation changed the answer the visitor was given');
+  equal(shelf.log.holds, 1, 'a confirmation the cloud refused left the payload released');
+  equal(shelf.log.clears, 0, 'the payload was cleared on a refusal');
+  page.P.stop();
+});
+
+await test('a confirmed write is what tells the cloud to let go of the shelf', async () => {
+  const shelf = shelfStub();
+  const page = await scanWith(shelf, { import: IMPORT_SHELF });
+  equal(titleOf(page.dom), 'Linked', 'the scan did not land');
+  equal(lastBody(page, '/signals/visitor/library').action, 'ack', 'no confirmation was sent');
+  equal(shelf.log.clears, 1, 'an accepted confirmation left the payload held');
+  equal(shelf.log.holds, 0, 'a successful confirmation was treated as a failure');
+  page.P.stop();
+});
+
+await test('a write that failed still holds the payload and still says so instead of claiming shows', async () => {
+  const shelf = shelfStub({ write: false });
+  const page = await scanWith(shelf, { import: IMPORT_SHELF });
+  equal(titleOf(page.dom), 'Linked', 'a failed write was allowed to fail the link');
+  assert(/could not be written/i.test(linesOf(page.dom)), 'the answer hides the failed write: ' + linesOf(page.dom));
+  equal(lastBody(page, '/signals/visitor/library'), null, 'a write this device cannot prove was confirmed anyway');
+  equal(shelf.log.holds, 1, 'nothing was left behind for the next load to retry');
+  page.P.stop();
+});
+
+await test('the exporting page claims shows only when the Worker says it took them', async () => {
+  const legacy = await exportWith(shelfStub(), {
+    status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000 }
+  });
+  assert(legacy.body && legacy.body.podcast_library, 'a device with shows stopped sending them');
+  assert(!/podcast shelf/i.test(legacy.note), 'the page advertised shows an older Worker never accepted: ' + legacy.note.slice(-70));
+
+  const unattached = await exportWith(shelfStub(), {
+    status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000,
+      podcast: { attached: false, reason: 'unavailable' } }
+  });
+  assert(!/podcast shelf/i.test(unattached.note), 'the page advertised a shelf the cloud refused to hold');
+
+  const taken = await exportWith(shelfStub(), {
+    status: 201, body: { ok: true, transfer_code: SCAN_CODE, expires_at: 1795700000, server_time: 1795699000,
+      podcast: { attached: true, shows: 2 } }
+  });
+  assert(/2 shows on your podcast shelf/.test(taken.note), 'a Worker that took the shelf is not repeated: ' + taken.note.slice(-70));
+});
+
+await test('a device that could not read its shelf asks for silence, not for deletion', async () => {
+  const blind = await exportWith(shelfStub({ collect: { ok: false, reason: 'unavailable', shows: 0 } }), null);
+  equal(blind.body && blind.body.podcast_library, undefined, 'a blind device sent a library');
+  equal(blind.body && blind.body.library_state, 'unavailable', 'a blind device said nothing, which the cloud reads as permission to clear');
+  assert(!/podcast shelf/i.test(blind.note), 'a blind device promised shows: ' + blind.note.slice(-70));
+
+  const threw = await exportWith(shelfStub({ collect: 'throw' }), null);
+  equal(threw.body && threw.body.library_state, 'unavailable', 'a collect that exploded was reported as an empty library');
+
+  const empty = await exportWith(shelfStub({ collect: { ok: true, payload: null, reason: 'empty', shows: 0 } }), null);
+  equal(empty.body && empty.body.library_state, undefined, 'a device that looked and found nothing asked for the unavailable answer');
+  assert(empty.body && Object.keys(empty.body).length === 0, 'an empty shelf sent something: ' + JSON.stringify(empty.body));
+
+  const missing = await exportWith(null, null);
+  equal(missing.body && missing.body.library_state, 'unavailable',
+    'a page whose transfer module never arrived was allowed to retire the shelf its owner filed');
+});
+
+await test('the identity panel promises a shelf only as a possibility', async () => {
+  assert(/when Void can carry them/i.test(identitySource),
+    'the panel still tells every visitor their shows move with the code, whatever the backend can do');
+  assert(!/Your podcast shows move with it\./.test(identitySource),
+    'the unconditional sentence is back: ' + (identitySource.match(/A one-time code[^']*/) || [''])[0]);
 });
 
 console.log('\n' + passed + '/' + (passed + failed) + ' checks passed');

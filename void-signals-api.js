@@ -338,11 +338,14 @@
           });
         });
       },
-      export: function (library) {
+      export: function (library, libraryState) {
         /* The shelf rides the same request as the ticket. Sending nothing is what an
-           older client does, and the worker treats it as "no library attached". */
+           older client does, and the worker treats it as "no library attached" — which
+           retires any snapshot it holds. A device that could not read its own shelf says
+           so instead, because "I don't know" is not permission to delete. */
         return call('/signals/visitor/export', {
-          method: 'POST', body: library ? { podcast_library: library } : {}
+          method: 'POST', body: library ? { podcast_library: library }
+            : (libraryState === 'unavailable' ? { library_state: 'unavailable' } : {})
         }).then(function (r) {
           return done(r, function (d) {
             return {

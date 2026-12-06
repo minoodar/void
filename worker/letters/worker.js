@@ -3084,7 +3084,12 @@ async function readVisitorLibraryBody(request) {
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { value: null, reason: 'not_sent' };
   if (body.podcast_library === undefined || body.podcast_library === null) {
-    return { value: null, reason: 'not_sent' };
+    /* Three different answers hide in an absent payload, and only two of them are
+       permission to clear. "This device has no shelf" and "this device is older than
+       shelves" both retire the stored snapshot; "this device could not read its own
+       shelf just now" says nothing about the shelf, so it must not destroy the one the
+       owner filed a moment ago. */
+    return { value: null, reason: body.library_state === 'unavailable' ? 'unavailable' : 'not_sent' };
   }
   const normalized = normalizeVisitorLibrary(body.podcast_library);
   if (normalized.error) return { error: normalized.error, status: 400 };
@@ -3095,10 +3100,13 @@ async function readVisitorLibraryBody(request) {
  * makes a stale snapshot impossible: exporting again with no library clears what
  * a previous export attached, so a QR can never carry a shelf its owner stopped
  * subscribing to. Addressed by identity rather than by the code, because the code
- * is spent the moment the payload becomes readable. */
+ * is spent the moment the payload becomes readable. The one exception is a device
+ * that reports its own shelf as unreadable: an absence of evidence is not evidence
+ * of absence, and a slow script load must not cost somebody their snapshot. */
 async function attachVisitorLibrary(env, identityId, payload, now, expiresAt, reason) {
   if (!await visitorLibraryAvailable(env)) return { attached: false, unsupported: true };
   if (!payload) {
+    if (reason === 'unavailable') return { attached: false, reason: 'unavailable' };
     const cleared = await env.DB.prepare(
       'DELETE FROM signal_visitor_library WHERE identity_id = ?').bind(identityId).run();
     return { attached: false, reason: reason || 'not_sent', cleared: changesOf(cleared) > 0 };
@@ -3240,7 +3248,12 @@ async function deliverVisitorLibrary(env, identityId, now) {
   ).bind(identityId, now).first();
   if (!row || typeof row.payload !== 'string') return null;
   if (row.delivered_at === null || row.delivered_at === undefined) {
-    await env.DB.prepare('UPDATE signal_visitor_library SET delivered_at = ?, expires_at = ? WHERE identity_id = ?')
+    /* The guard belongs in the statement, not in the test above it: two devices reading
+       the same shelf in the same second both see a null, and a re-arm counted twice would
+       stretch the lifetime this table is supposed to bound. With the predicate in the SQL
+       the second one changes nothing, whichever order the two reads land in. */
+    await env.DB.prepare('UPDATE signal_visitor_library SET delivered_at = ?, expires_at = ? ' +
+      'WHERE identity_id = ? AND delivered_at IS NULL')
       .bind(now, now + VISITOR_LIBRARY_GRACE_SEC, identityId).run();
   }
   let parsed;

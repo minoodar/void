@@ -4234,10 +4234,11 @@ function podcastLibrary(overrides) {
   }, overrides || {});
 }
 
-function exportShelf(env, token, library) {
+function exportShelf(env, token, library, state) {
   worker.visitorLibraryResetProbe();
   return visitorCall(env, '/signals/visitor/export', {
-    token: token, body: library === undefined ? {} : { podcast_library: library }
+    token: token,
+    body: library === undefined ? (state ? { library_state: state } : {}) : { podcast_library: library }
   });
 }
 
@@ -4369,6 +4370,37 @@ await test('podcast: a stale snapshot cannot ride a newer ticket', async () => {
   equal(shelfRows(env).length, 0, 'and really does remove it');
 });
 
+await test('podcast: a device that could not read its own shelf leaves the one it filed alone', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.159');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  const filed = shelfRows(env)[0];
+  assert(made.data.podcast.attached === true && filed, 'a shelf is filed with the first ticket');
+
+  /* A podcast bundle that loaded too slowly is not an owner who unsubscribed, and the
+     Worker cannot tell the two apart unless the client says. Without the signal the
+     owner's own retry would destroy the snapshot it is retrying for. */
+  const blind = await exportShelf(env, phone.visitor_token, undefined, 'unavailable');
+  equal(blind.status, 201, 'the transfer still gets its ticket');
+  equal(blind.data.podcast.attached, false, 'this ticket carries no shelf');
+  equal(blind.data.podcast.reason, 'unavailable', 'named as a device that could not look, not one that had nothing');
+  equal(shelfRows(env).length, 1, 'the snapshot filed a moment ago survives it');
+  equal(shelfRows(env)[0].payload, filed.payload, 'byte for byte, rather than rewritten by the failure');
+  assert(blind.data.transfer_code !== made.data.transfer_code, 'while the older ticket is superseded as it always was');
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: blind.data.transfer_code } });
+  equal(imported.status, 200, 'and a scan of the second code still moves the identity');
+  equal(imported.data.podcast_library.shows[SHELF_SHOW].feedUrl, SHELF_FEED,
+    'on a device that is handed the shelf the failed read did not take away');
+
+  // The opposite answer stays the opposite answer: looking and finding nothing clears.
+  const empty = await exportShelf(env, phone.visitor_token, podcastLibrary({
+    subscriptions: [], shows: {}, episodes: {}, opened: {}, queue: [], progress: {}, saved: [], preferences: {}
+  }));
+  equal(empty.data.podcast.reason, 'empty', 'a device that looked and found nothing says so');
+  equal(shelfRows(env).length, 0, 'and that is what retires the snapshot');
+});
+
 await test('podcast: the cloud copy is deleted when the restore is confirmed and survives until then', async () => {
   const env = createEnv();
   const phone = await issueVisitor(env, '198.51.100.154');
@@ -4398,10 +4430,14 @@ await test('podcast: retrying a restore cannot extend how long its metadata is k
 
   equal(shelfRows(env)[0].expires_at > made.data.expires_at, true, 'the first delivery re-arms the row for one retry window');
   const armed = shelfRows(env)[0].expires_at;
+  const stamped = shelfRows(env)[0].delivered_at;
 
   await readShelf(env, tablet, 'read');
   await readShelf(env, tablet, 'read');
   equal(shelfRows(env)[0].expires_at, armed, 'however many times it retries, the deadline does not move');
+  /* The re-arm is gated in the statement and not only in the code above it, so two
+     devices reading the same shelf at once cannot both count as a first delivery. */
+  equal(shelfRows(env)[0].delivered_at, stamped, 'and the moment of that first delivery is never restated');
 
   expireShelf(env, 1);
   const late = await readShelf(env, tablet, 'read');

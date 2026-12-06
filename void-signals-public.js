@@ -293,19 +293,21 @@
   }
 
   /* Confirmation is what deletes the cloud copy, so it is sent only for a shelf this
-     device can prove it wrote. A refused ack is not an error the visitor needs to hear
-     about: the payload still has minutes to live and the next load retries it. */
-  function confirmShelf(t, out) {
+     device can prove it wrote. It is never waited for: the identity is already here and
+     the shows are already on this disk, and a request with no timeout anywhere in the
+     transport must not decide whether a visitor is told their scan worked — that is
+     exactly how record 19.8.3 lost a "Linked" message over a link that had succeeded. An
+     ack that does not land leaves the row and keeps the payload held, so the next load
+     confirms it or finishes the write it was meant to prove. */
+  function ackShelf(t, payload) {
     var client = apiClient();
-    if (!client || !client.visitor || typeof client.visitor.library !== 'function') {
-      return Promise.resolve({ ok: true, added: (out && out.added) || null, acked: false });
-    }
-    return client.visitor.library('ack').then(function (r) {
-      if (r && r.ok === true) { releaseShelf(t); return { ok: true, added: (out && out.added) || null, acked: true }; }
-      return { ok: true, added: (out && out.added) || null, acked: false };
+    if (!client || !client.visitor || typeof client.visitor.library !== 'function') return;
+    client.visitor.library('ack').then(function (r) {
+      if (r && r.ok === true) { releaseShelf(t); return; }
+      holdShelf(t, payload);
     }, function (e) {
       noteError(e && e.message ? e.message : e);
-      return { ok: true, added: (out && out.added) || null, acked: false };
+      holdShelf(t, payload);
     });
   }
 
@@ -315,12 +317,8 @@
         holdShelf(t, payload);
         return { ok: false, error: (out && out.error) || 'write_failed' };
       }
-      return confirmShelf(t, out).then(function (res) {
-        /* The local write is good but the cloud was never told: keep holding it so the
-           retry re-acks rather than leaving the snapshot on the server for half an hour. */
-        if (!res.acked) holdShelf(t, payload);
-        return res;
-      });
+      ackShelf(t, payload);
+      return { ok: true, added: (out && out.added) || null };
     }, function () {
       holdShelf(t, payload);
       return { ok: false, error: 'write_failed' };
@@ -896,27 +894,40 @@
      could not ride on the old ticket anyway. */
   var REUSE_MIN_SEC = 240;
 
-  /* The shelf this device would send, or null for "nothing to carry". A missing module, a
-     browser with no storage and a reader that all threw answer the same way, so an
-     unavailable podcast bundle can never fail a transfer that has nothing to do with it. */
+  /* The shelf this device would send, or null for "nothing to carry". A page whose transfer
+     module never arrived is the same as a reader that threw: it cannot look, which is not the
+     same as having looked and found nothing. Only an answer that actually saw an empty library
+     is allowed to retire the snapshot the owner filed a moment ago. */
   function shelfOffer() {
     var t = global.VoidPodcastTransfer;
-    if (!t || typeof t.collect !== 'function') return Promise.resolve(null);
+    if (!t || typeof t.collect !== 'function') return Promise.resolve({ payload: null, reason: 'unavailable', shows: 0 });
+    function unreadable() { return { payload: null, reason: 'unavailable', shows: 0 }; }
     try {
       return Promise.resolve(t.collect()).then(function (info) {
-        return info && info.ok === true && info.payload ? info : null;
-      }, function () { return null; });
-    } catch (e) { return Promise.resolve(null); }
+        if (info && info.ok === true && info.payload) return info;
+        /* Could not look is not the same as looked and found nothing. Saying which one
+           this was is what stops a bundle that loaded slowly from retiring the snapshot
+           this owner filed minutes ago, while a genuinely empty shelf still clears. */
+        if (info && info.ok === false && (info.reason === 'unavailable' || info.reason === 'unreadable')) {
+          return unreadable();
+        }
+        return null;
+      }, unreadable);
+    } catch (e) { return Promise.resolve(unreadable()); }
   }
 
   function mintTransfer(client, fresh, shelf) {
     var payload = shelf && shelf.payload ? shelf.payload : null;
+    var unreadable = !payload && !!(shelf && shelf.reason === 'unavailable');
     var offer = {
-      podcast: payload ? { shows: num(shelf.shows, 0), bytes: num(shelf.bytes, 0) } : null,
+      /* Nothing is claimed until the Worker has answered, because an older deployment
+         ignores the field it is not built to read: it mints a real ticket while carrying
+         no shelf, and this page must not describe shows that never left the device. */
+      podcast: null,
       signature: shelf && shelf.signature ? String(shelf.signature) : ''
     };
     state.exports++;
-    return client.visitor.export(payload).then(function (r) {
+    return client.visitor.export(payload, unreadable ? 'unavailable' : null).then(function (r) {
       if (!r.ok) {
         /* The old ticket is still live server-side; leave its surface standing and
            say so, rather than closing it as though the refusal had revoked it. */
@@ -924,9 +935,10 @@
         noteError(r.code);
         return r;
       }
-      /* The Worker's answer wins where the two disagree: a database whose library table is
-         not there yet reports attached:false, and this page must not describe shows as
-         riding along on a transfer that physically cannot carry them. */
+      /* The Worker's answer is the only one this page repeats. A database whose library
+         table is not there yet reports attached:false, and a Worker from before the
+         feature reports nothing at all; both have to leave the note silent, because a
+         ticket that physically cannot carry a shelf must not be described as carrying one. */
       if (r.data && r.data.podcast) offer.podcast = r.data.podcast;
       showTransfer(r.data.transfer_code, r.data.expires_at, r.data.server_time, null, offer);
       return r;
