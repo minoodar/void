@@ -133,6 +133,12 @@ const ISSUE_MAX_WINDOW = 20;
 let visitors = {};   // identity_id -> { created_at, last_seen_at, dismissed: {} }
 let credentials = {}; // token -> identity_id
 let transfers = {};   // code -> { identity_id, created_at, expires_at, used_at }
+/* The podcast shelf a ticket carries. Keyed by identity, not by code: a code is spent the
+   moment a shelf becomes readable, and a spent code must not stay a way to read somebody's
+   library. Same shape as signal_visitor_library in worker.js, including the rule that the
+   row is only deleted when a device says the write took. */
+let libraries = {};   // identity_id -> { payload, expires_at, delivered_at }
+const LIBRARY_GRACE = 1800;
 
 function hex(len) {
   let s = '';
@@ -210,9 +216,17 @@ function visitorIssue(req, res) {
   });
 }
 
-function visitorExport(req, res) {
+async function visitorExport(req, res) {
   const identityId = identityOf(req);
   if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
+  const body = await readBody(req);
+  const shelf = body && body.podcast_library;
+  /* A body that carries no library at all is an older client and changes nothing. A body
+     that carries an empty one is a device saying "I have no shows", which retires the
+     snapshot a previous export attached — the same split worker.js makes. */
+  const sent = shelf !== undefined && shelf !== null;
+  const normalized = sent && typeof shelf === 'object' && !Array.isArray(shelf) &&
+    Object.keys(shelf.shows || {}).length + (shelf.subscriptions || []).length > 0 ? shelf : null;
   /* Only the hourly budget refuses. A replacement is intentional, so it retires the
      previous live ticket instead — and only after the new one is certain to exist, so
      a refused export leaves the old code redeemable, as the Worker does. */
@@ -226,8 +240,50 @@ function visitorExport(req, res) {
       transfers[c].used_at = now();
     }
   });
-  writes.push({ kind: 'export', identity_id: identityId, code: code });
-  return json(res, 201, { ok: true, transfer_code: code, expires_at: transfers[code].expires_at, server_time: now() });
+  let podcast;
+  if (normalized) {
+    libraries[identityId] = {
+      payload: normalized, expires_at: transfers[code].expires_at, delivered_at: null
+    };
+    podcast = { attached: true, shows: Object.keys(normalized.shows || {}).length || (normalized.subscriptions || []).length };
+  } else {
+    const cleared = !!libraries[identityId];
+    delete libraries[identityId];
+    podcast = sent ? { attached: false, reason: normalized === null ? 'empty' : 'not_sent', cleared: cleared }
+                   : { attached: false, reason: 'not_sent' };
+  }
+  writes.push({ kind: 'export', identity_id: identityId, code: code, shows: podcast.shows || 0 });
+  return json(res, 201, { ok: true, transfer_code: code, expires_at: transfers[code].expires_at,
+    server_time: now(), podcast: podcast });
+}
+
+/* POST /signals/visitor/library — the destination's own door onto its own shelf, for the
+   one job the import response could not do: arrive later, once the storage has room. */
+async function visitorLibrary(req, res) {
+  const identityId = identityOf(req);
+  if (!identityId) return json(res, 401, { ok: false, error: 'visitor_required' });
+  const body = await readBody(req);
+  const action = body && body.action === 'ack' ? 'ack' : 'read';
+  const row = libraries[identityId];
+  if (action === 'ack') {
+    const cleared = !!row;
+    delete libraries[identityId];
+    writes.push({ kind: 'library-ack', identity_id: identityId, cleared: cleared });
+    return json(res, 200, { ok: true, action: 'ack', cleared: cleared, server_time: now() });
+  }
+  if (!row || row.expires_at <= now()) {
+    if (row) delete libraries[identityId];
+    return json(res, 200, { ok: true, action: 'read', podcast_library: null, server_time: now() });
+  }
+  /* The Worker's rule, mirrored: the first device to be handed the shelf — whether by a
+     scan or by this read — starts the grace window, and no later read extends it. A
+     device that keeps failing to write must not be able to keep its metadata alive in
+     the cloud by asking for it again. */
+  if (row.delivered_at === null) {
+    row.delivered_at = now();
+    row.expires_at = now() + LIBRARY_GRACE;
+  }
+  return json(res, 200, { ok: true, action: 'read', podcast_library: row.payload, server_time: now() });
 }
 
 async function visitorImport(req, res) {
@@ -252,8 +308,26 @@ async function visitorImport(req, res) {
     credentials[token] = identityId;
   }
   writes.push({ kind: 'import', identity_id: identityId, presenter: !!presenter });
+  /* The shelf travels with the identity it belongs to, in the same answer that hands this
+     device its credential — which is what makes a second scan, a second prompt and a
+     separate podcast handoff all unnecessary. An expired row is dropped here rather than
+     delivered and then deleted. */
+  const row = libraries[identityId];
+  const carried = row && row.expires_at > now() ? row.payload : null;
+  if (row && !carried) delete libraries[identityId];
+  if (carried) {
+    /* Delivered once, then held for the grace window: the device has the payload but has
+       not yet said it wrote it, and that is exactly the period a retry needs. A second
+       delivery does not buy a second window, same as the Worker's own helper. */
+    if (row.delivered_at === null) {
+      row.delivered_at = now();
+      row.expires_at = now() + LIBRARY_GRACE;
+    }
+    writes.push({ kind: 'library-delivered', identity_id: identityId });
+  }
   return json(res, 200, Object.assign({ ok: true, identity_id: identityId, visitor_token: token },
-    lensOf(identityId), { server_time: now() }));
+    lensOf(identityId), carried ? { podcast_library: carried, podcast: { shows: Object.keys(carried.shows || {}).length } } : {},
+    { server_time: now() }));
 }
 
 async function visitorDismiss(req, res) {
@@ -469,6 +543,7 @@ async function handlePublic(req, res, path, query) {
   if (req.method === 'POST') {
     if (path === '/signals/visitor') return visitorIssue(req, res);
     if (path === '/signals/visitor/export') return visitorExport(req, res);
+    if (path === '/signals/visitor/library') return visitorLibrary(req, res);
     if (path === '/signals/visitor/import') return visitorImport(req, res);
     if (path === '/signals/visitor/dismiss') return visitorDismiss(req, res);
     /* Mirrors the Worker: a read-only resource dislikes the verb, an unknown path is
@@ -551,6 +626,14 @@ const server = createServer(async (req, res) => {
       credentials: Object.keys(credentials).length,
       transfers: Object.keys(transfers).map((c) => ({
         code: c, identity_id: transfers[c].identity_id, used_at: transfers[c].used_at, expires_at: transfers[c].expires_at
+      })),
+      /* Rows, not payloads: a test needs to see that a shelf exists, how big it is and
+         whether it was confirmed away. The payload itself is read through the product's
+         own endpoint, which is the only way to prove that route requires a credential. */
+      libraries: Object.keys(libraries).map((id) => ({
+        identity_id: id, shows: Object.keys(libraries[id].payload.shows || {}).length,
+        bytes: JSON.stringify(libraries[id].payload).length,
+        expires_at: libraries[id].expires_at, delivered_at: libraries[id].delivered_at
       })),
       dismissed: Object.keys(visitors).reduce((acc, id) => {
         acc[id] = visitors[id].dismissed;

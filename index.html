@@ -1815,13 +1815,17 @@
        Loaded before void-admin.js so the admin bundle sees it present and skips
        injecting a second copy of the same API module. -->
   <link rel="stylesheet" href="void-signals-public.css?v=20261203a">
-  <script src="void-signals-api.js?v=20261129a" defer></script>
-  <script src="void-signals-public.js?v=20261204c" defer></script>
+  <script src="void-signals-api.js?v=20261206c" defer></script>
+  <!-- The podcast shelf that rides an identity transfer: reads the local shelf when this
+       device makes a code, writes the one it is handed when this device spends a code.
+       Loaded before the public layer, which asks it for both. No UI of its own. -->
+  <script src="void-podcast-transfer.js?v=20261206c" defer></script>
+  <script src="void-signals-public.js?v=20261206c" defer></script>
   <script src="void-admin.js?v=20261203a" defer></script>
   <script src="void-source-divides.js?v=20261115"></script>
   <script src="podcast-layout.js?v=20261116fix"></script>
   <script src="podcast-emblem.js?v=20261116fix"></script>
-  <script src="void-domains.js?v=20261125"></script>
+  <script src="void-domains.js?v=20261206c"></script>
   <!-- Publishing preview: self-gating, inert without ?publishPreview=1 on a loopback origin or on this published site (opt-in demo). -->
   <script src="podcast-publish-loader.js?v=20261124a" defer></script>
   <script src="void-qr.js?v=20261115" defer></script>
@@ -1835,7 +1839,7 @@
        void-signals-public.js: no token handling, QR drawing or transfer logic
        here. -->
   <link rel="stylesheet" href="void-identity.css?v=20261130c">
-  <script src="void-identity.js?v=20261130c" defer></script>
+  <script src="void-identity.js?v=20261206c" defer></script>
   <!-- Aperture identity layer: only the host is loaded. It is OFF by default and
        injects void-aperture.css + void-filaments.js + void-aperture.js itself when the
        visitor opts in with ?aperture=1; with no opt-in it touches no DOM and starts no timer.

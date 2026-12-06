@@ -615,4 +615,137 @@ function memStorage(seed) {
   eq(legacy.episodes.old[0].durationSec, 600, 'M4: legacy fields untouched');
 }
 
+/* ---- identity transfer: a shelf arriving from another device ----
+   The payload below is deliberately the Worker's canonical shape: sections keyed by
+   id, show records with no id of their own, episode records with no showId. Those ids
+   are pure functions of the feed URL and guid, so a destination recomputes them from
+   the keys and both ends agree without a negotiation step. */
+function transferredShelf(over) {
+  return Object.assign({
+    schemaVersion: 1,
+    subscriptions: ['feed-a', 'feed-b'],
+    shows: {
+      'feed-a': { feedUrl: 'https://feeds.example.com/a.xml', title: 'Alpha', publisher: 'Press A', lastFetchedAt: 500, etag: '"a5"' },
+      'feed-b': { feedUrl: 'https://feeds.example.com/b.xml', title: 'Beta', artUrl: 'https://cdn.example.com/b.jpg', lastFetchedAt: 400 }
+    },
+    episodes: {
+      'feed-a': [{ id: 'ep-a1', guid: 'a1', title: 'A one', audioUrl: 'https://cdn.example.com/a1.mp3', durationSec: 600 }],
+      'feed-b': [{ id: 'ep-b1', guid: 'b1', title: 'B one', audioUrl: 'https://cdn.example.com/b1.mp3' }]
+    },
+    opened: { 'feed-a': 900, 'feed-b': 100 },
+    queue: ['ep-b1'],
+    progress: { 'ep-a1': { episodeId: 'ep-a1', positionSec: 120, completed: false, updatedAt: 800 } },
+    saved: [{ id: 'ep-a1', audioUrl: 'https://cdn.example.com/a1.mp3', title: 'A one', showTitle: 'Alpha', savedAt: 700 }],
+    preferences: { rate: 1.5, volume: 0.4 }
+  }, over || {});
+}
+
+{
+  const mem = memStorage();
+  const s = store.create(mem);
+  const out = s.applyPayload(transferredShelf());
+  ok(out.ok, 'transfer: an empty device accepts the shelf that arrived');
+  eq(s.getState().subscriptions, ['feed-a', 'feed-b'], 'transfer: both subscriptions arrive in order');
+  eq(s.getShow('feed-a').id, 'feed-a', 'transfer: ids are rebuilt from the keys, not carried in the values');
+  eq(s.getEpisodes('feed-b')[0].showId, 'feed-b', 'transfer: and an episode learns its show the same way');
+  eq(s.getProgress('ep-a1').positionSec, 120, 'transfer: the place the listener stopped arrives with them');
+  eq(s.getQueue(), ['ep-b1'], 'transfer: an empty queue takes the incoming plan');
+  eq(s.getRate(), 1.5, 'transfer: the rate a listener chose follows them to the new device');
+  eq(s.getVolume(), 0.4, 'transfer: a volume nobody has set here is free to be filled');
+  eq(s.getSaved().length, 1, 'transfer: saved episodes arrive');
+  eq(out.added.shows, 2, 'transfer: and the summary says what it added');
+  const reboot = store.create(mem);
+  eq(reboot.getState().subscriptions, ['feed-a', 'feed-b'], 'transfer: the shelf survives a reload');
+  eq(reboot.getSaved().length, 1, 'transfer: on both keys');
+  const again = s.exportPayload();
+  eq(again.subscriptions, ['feed-a', 'feed-b'], 'transfer: a restored shelf exports unchanged, so it can be passed on');
+  eq(again.preferences.rate, 1.5, 'transfer: including the preferences that came with it');
+}
+
+{
+  const mem = memStorage();
+  const s = store.create(mem);
+  s.registerShow({ id: 'feed-c', title: 'Gamma', feedUrl: 'https://feeds.example.com/c.xml', lastFetchedAt: 1000 },
+    [{ id: 'ep-c1', audioUrl: 'https://cdn.example.com/c1.mp3', title: 'C one' }]);
+  s.subscribe('feed-c');
+  s.setVolume(0.1);
+  s.saveEpisode({ id: 'ep-c1', audioUrl: 'https://cdn.example.com/c1.mp3', title: 'Gamma one' });
+  const before = s.getSaved().length;
+  const out = s.applyPayload(transferredShelf());
+  ok(out.ok, 'transfer: a device with its own shelf still accepts the incoming one');
+  eq(s.getState().subscriptions, ['feed-c', 'feed-a', 'feed-b'], 'transfer: a shelf is added to, never replaced');
+  eq(s.getEpisodes('feed-c').length, 1, 'transfer: what was already here is untouched');
+  eq(s.getSaved().length, before + 1, 'transfer: saved episodes union by id');
+  eq(s.getVolume(), 0.1, 'transfer: a volume this room already set stays set');
+  eq(s.getRate(), 1.5, 'transfer: while the rate that describes how a person listens does move');
+  eq(out.added.shows, 2, 'transfer: the summary counts only what it added');
+}
+
+{
+  const merged = store.mergeShelf({
+    state: {
+      subscriptions: ['feed-a'],
+      shows: { 'feed-a': { id: 'feed-a', feedUrl: 'https://feeds.example.com/a.xml', title: 'Alpha (an older fetch)', lastFetchedAt: 100, siteUrl: 'https://example.com/a', etag: '"a2"' } },
+      episodes: { 'feed-a': [{ id: 'ep-a0', audioUrl: 'https://cdn.example.com/a0.mp3', title: 'The back catalogue' }] },
+      opened: { 'feed-a': 5000 }, progress: { 'ep-a1': { episodeId: 'ep-a1', positionSec: 400, completed: false, updatedAt: 2000 } },
+      queue: ['ep-a0'], rate: 1, volume: 0.25
+    },
+    saved: []
+  }, transferredShelf());
+  eq(merged.state.shows['feed-a'].title, 'Alpha', 'transfer: where both devices know a show, the later fetch wins');
+  eq(merged.state.shows['feed-a'].etag, '"a5"', 'transfer: record and all');
+  eq(merged.state.shows['feed-a'].siteUrl, 'https://example.com/a', 'transfer: a field the newer record lacks is kept, not erased');
+  eq(merged.state.episodes['feed-a'].map(e => e.id).join(','), 'ep-a0,ep-a1', 'transfer: cached episode lists union, this device first');
+  eq(merged.state.opened['feed-a'], 5000, 'transfer: the most recent visit is the true one');
+  eq(merged.state.progress['ep-a1'].positionSec, 400, 'transfer: a place reached more recently here is not overwritten');
+  eq(merged.state.queue, ['ep-a0'], 'transfer: a queue this device is using is not replaced by the one that travelled');
+  eq(merged.state.volume, 0.25, 'transfer: a set volume is a decision, not a blank');
+}
+
+{
+  const disk = memStorage();
+  const seeded = store.create(disk);
+  seeded.registerShow({ id: 'feed-own', title: 'Mine', feedUrl: 'https://feeds.example.com/mine.xml' }, []);
+  seeded.subscribe('feed-own');
+  const written = Object.assign({}, disk.dump());
+
+  const failing = {
+    getItem: k => disk.getItem(k),
+    setItem: (k, v) => {
+      if (k === store.SAVED_KEY) { const err = new Error('full'); err.name = 'QuotaExceededError'; throw err; }
+      disk.setItem(k, v);
+    }
+  };
+  const s = store.create(failing);
+  const out = s.applyPayload(transferredShelf());
+  eq(out.ok, false, 'transfer: a device that cannot write says so instead of pretending');
+  eq(out.error, 'quota', 'transfer: and names why, so the cloud copy is left for a retry');
+  eq(disk.dump()[store.KEY], written[store.KEY], 'transfer: the half-written main key was rolled back to what it was');
+  eq(s.getState().subscriptions, ['feed-own'], 'transfer: and the in-memory shelf was never changed');
+}
+
+{
+  const fresh = {};
+  const noRemove = {
+    getItem: k => (k in fresh ? fresh[k] : null),
+    setItem: (k, v) => {
+      if (k === store.SAVED_KEY) { const err = new Error('full'); err.name = 'QuotaExceededError'; throw err; }
+      fresh[k] = String(v);
+    }
+  };
+  const s = store.create(noRemove);
+  const out = s.applyPayload(transferredShelf());
+  eq(out.ok, false, 'transfer: an adapter without removeItem is still a device that can fail');
+  eq(fresh[store.KEY], '', 'transfer: and an empty string stands in for the key that was never there');
+  eq(s.getState().subscriptions, [], 'transfer: nothing was claimed that is not on disk');
+}
+
+{
+  const s = store.create(memStorage());
+  eq(s.applyPayload({}).error, 'unsupported_payload', 'transfer: an unlabelled document is not a shelf');
+  eq(s.applyPayload(null).error, 'unsupported_payload', 'transfer: not is nothing at all');
+  eq(s.applyPayload({ schemaVersion: 2 }).error, 'unsupported_payload', 'transfer: nor is a format this store predates');
+  eq(s.getState().subscriptions, [], 'transfer: and a refused payload changed nothing');
+}
+
 console.log('podcast-store: ' + checks + ' assertions passed');
