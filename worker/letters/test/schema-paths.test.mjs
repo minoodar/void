@@ -19,7 +19,8 @@ const migrationNames = [
   "2026-11-05-secret-ink.sql",
   "2026-11-12-music-domains.sql",
   "2026-11-26-void-signals.sql",
-  "2026-11-28-signal-visitor-identity.sql"
+  "2026-11-28-signal-visitor-identity.sql",
+  "2026-12-06-visitor-podcast-library.sql"
 ];
 const requiredColumns = {
   letters: ["seq", "id", "body", "lang", "created_at", "expires_at", "secret_ink", "base_expires_at", "base_votes_net", "presence"],
@@ -46,7 +47,8 @@ const requiredColumns = {
   signal_visitors: ["identity_id", "created_at", "last_seen_at"],
   signal_visitor_credentials: ["credential_hash", "identity_id", "issuer_hash", "created_at", "last_seen_at"],
   signal_visitor_dismissals: ["identity_id", "signal_id", "dismissed_at"],
-  signal_visitor_transfers: ["code_hash", "identity_id", "created_at", "expires_at", "used_at"]
+  signal_visitor_transfers: ["code_hash", "identity_id", "created_at", "expires_at", "used_at"],
+  signal_visitor_library: ["identity_id", "payload", "bytes", "shows", "created_at", "expires_at", "delivered_at"]
 };
 
 function database() { return new DatabaseSync(":memory:"); }
@@ -94,7 +96,7 @@ function assertWorkerSchema(db) {
   // trigger here would bump signal_state.version on a dismissal, which is exactly the
   // cross-visitor effect the design forbids, so none of them may carry one.
   const triggeredOn = db.prepare("SELECT DISTINCT tbl_name FROM sqlite_master WHERE type='trigger'").all().map(x => x.tbl_name);
-  for (const name of ["signal_visitors", "signal_visitor_credentials", "signal_visitor_dismissals", "signal_visitor_transfers"]) {
+  for (const name of ["signal_visitors", "signal_visitor_credentials", "signal_visitor_dismissals", "signal_visitor_transfers", "signal_visitor_library"]) {
     assert.ok(!triggeredOn.includes(name), "visitor table " + name + " must not carry a change-counter trigger");
   }
   const statusCheck = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='signal_messages'").get().sql.match(/CHECK\s*\(status[^)]*\)/i) || [""])[0].replace(/\s+/g, " ").toLowerCase();

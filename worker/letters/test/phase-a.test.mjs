@@ -4186,6 +4186,534 @@ await test('visitor: dismissal is capped per identity, and the cap cannot be fil
   equal(kept.has(remaining[0].id), false, 'and the one message the cap refused stays exactly where it was');
 });
 
+/* ---------------- the podcast library that rides a transfer ---------------- */
+
+/* A shelf, in the shape a device exports for itself: sections keyed by the same
+ * ids podcast-store.js uses on disk. Those ids are pure functions of the feed URL
+ * and guid, which is exactly why they survive the trip between two machines. */
+const SHELF_SHOW = 'feed-9a8b7c6d';
+const SHELF_FEED = 'https://feeds.example.org/signal-and-noise/feed.xml';
+const SHELF_EP1 = 'ep-11111111';
+const SHELF_EP2 = 'ep-22222222';
+const SHELF_SAVED = 'ep-33333333';
+
+function podcastLibrary(overrides) {
+  return Object.assign({
+    schemaVersion: 1,
+    subscriptions: [SHELF_SHOW],
+    shows: {
+      [SHELF_SHOW]: {
+        id: SHELF_SHOW, title: 'Signal & Noise', titleFa: 'سیگنال', publisher: 'Example Press',
+        feedUrl: SHELF_FEED, siteUrl: 'https://example.org/shows/noise',
+        artUrl: 'https://cdn.example.org/art/noise.png', initials: 'SN',
+        addedAt: SIG_NOW * 1000 - 4000000, lastFetchedAt: SIG_NOW * 1000 - 60000,
+        etag: 'W/"noise-7"', siteUrlCheckedAt: SIG_NOW * 1000 - 900000
+      }
+    },
+    episodes: {
+      [SHELF_SHOW]: [
+        {
+          id: SHELF_EP1, showId: SHELF_SHOW, guid: 'ep-1', title: 'Episode One',
+          publishedAt: 'Fri, 01 Nov 2026 09:00:00 GMT',
+          audioUrl: 'https://cdn.example.org/media/ep1.mp3', audioType: 'audio/mpeg',
+          durationSec: 1830, description: 'The pilot hour, recorded in a stairwell.',
+          artUrl: 'https://cdn.example.org/art/ep1.jpg'
+        },
+        { id: SHELF_EP2, showId: SHELF_SHOW, guid: 'ep-2', title: 'Episode Two', audioUrl: 'https://cdn.example.org/media/ep2.mp3', seasonNum: 1, episodeNum: 2 }
+      ]
+    },
+    opened: { [SHELF_SHOW]: SIG_NOW * 1000 - 120000 },
+    queue: [SHELF_EP2],
+    progress: {
+      [SHELF_EP1]: { episodeId: SHELF_EP1, positionSec: 312, completed: false, updatedAt: SIG_NOW * 1000 - 90000 }
+    },
+    saved: [
+      { id: SHELF_SAVED, showId: SHELF_SHOW, showTitle: 'Signal & Noise', guid: 'ep-9', title: 'Episode Nine', audioUrl: 'https://cdn.example.org/media/ep9.mp3', savedAt: SIG_NOW * 1000 - 800000 }
+    ],
+    preferences: { rate: 1.25, volume: 0.8 }
+  }, overrides || {});
+}
+
+function exportShelf(env, token, library, state) {
+  worker.visitorLibraryResetProbe();
+  return visitorCall(env, '/signals/visitor/export', {
+    token: token,
+    body: library === undefined ? (state ? { library_state: state } : {}) : { podcast_library: library }
+  });
+}
+
+function shelfRows(env) {
+  return tableRows(env, 'signal_visitor_library');
+}
+
+function shelfPayload(env) {
+  return JSON.parse(shelfRows(env)[0].payload);
+}
+
+// Audio never travels, so a snapshot must hold no inlined bytes at all and every
+// reference in it must still be a link a device can fetch for itself.
+function assertMetadataOnly(serialized, message) {
+  assert(serialized.indexOf('data:') === -1, message + ': no inlined document travelled');
+  assert(serialized.indexOf('base64') === -1, message + ': no encoded media travelled');
+  const payload = JSON.parse(serialized);
+  const records = Object.values(payload.shows).concat(payload.saved || []);
+  for (const list of Object.values(payload.episodes)) records.push.apply(records, list);
+  for (const rec of records) {
+    for (const field of ['feedUrl', 'resolvedFeedUrl', 'siteUrl', 'artUrl', 'audioUrl', 'chaptersUrl', 'showFeedUrl']) {
+      if (rec[field]) {
+        assert(/^https?:\/\//.test(rec[field]), message + ': ' + field + ' stayed an http(s) reference');
+      }
+    }
+  }
+  return payload;
+}
+
+await test('podcast: a transfer carries the identity and the shelf in one handshake', async () => {
+  const env = createEnv();
+  const source = await issueVisitor(env, '198.51.100.151');
+  const made = await exportShelf(env, source.visitor_token, podcastLibrary());
+  equal(made.status, 201, 'the export answers the way it always did');
+  equal(made.data.podcast.attached, true, 'and reports that a shelf came with the ticket');
+  equal(made.data.podcast.shows, 1, 'one subscribed show');
+  equal(made.data.podcast.episodes, 2, 'with two cached episodes');
+  equal(shelfRows(env).length, 1, 'exactly one snapshot row exists');
+  const row = shelfRows(env)[0];
+  const payload = assertMetadataOnly(row.payload, 'the stored snapshot');
+  assert(row.bytes <= 65536, 'the snapshot is bounded, got ' + row.bytes + ' bytes');
+  equal(row.bytes, new TextEncoder().encode(row.payload).length, 'the byte column is the UTF-8 length');
+  equal(row.shows, 1, 'and the show count is kept beside it for operators');
+  equal(payload.shows[SHELF_SHOW].title, 'Signal & Noise', 'the title is intact');
+  equal(payload.shows[SHELF_SHOW].titleFa, 'سیگنال', 'including the Persian subtitle');
+  equal(payload.subscriptions.join(','), SHELF_SHOW, 'the subscription keeps its order');
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  equal(imported.status, 200, 'a device with nothing to present still accepts the ticket');
+  assert(/^[0-9a-f]{64}$/.test(imported.data.visitor_token), 'the identity moved to it');
+  assert(imported.data.podcast_library, 'and the shelf arrived in the same response, with no second step');
+  const carried = imported.data.podcast_library;
+  equal(carried.shows[SHELF_SHOW].artUrl, 'https://cdn.example.org/art/noise.png', 'cover art travels as a reference');
+  equal(carried.episodes[SHELF_SHOW].length, 2, 'both cached episodes');
+  equal(carried.queue.join(','), SHELF_EP2, 'the queue keeps its order');
+  equal(carried.progress[SHELF_EP1].positionSec, 312, 'and so does the place the listener stopped');
+  equal(carried.preferences.rate, 1.25, 'playback preferences ride along');
+  equal(carried.saved[0].id, SHELF_SAVED, 'saved episodes too');
+  equal(shelfRows(env).length, 1, 'nothing is duplicated by being read');
+  equal(shelfRows(env)[0].delivered_at !== null, true, 'the read is recorded, so a lost retry stays distinguishable');
+});
+
+
+async function readShelf(env, token, action) {
+  worker.visitorLibraryResetProbe();
+  return visitorCall(env, '/signals/visitor/library', { token: token, body: { action: action } });
+}
+
+function expireShelf(env, secondsAgo) {
+  env.__raw.prepare('UPDATE signal_visitor_library SET expires_at = ?').run(SIG_NOW - secondsAgo);
+}
+
+await test('podcast: an empty or absent shelf leaves a transfer exactly as it was', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.152');
+  const id = await announce(env, 'Lowlight');
+  await dismiss(env, phone.visitor_token, id);
+
+  // A client from before this feature sends a body with no podcast_library in it,
+  // which has to be indistinguishable from sending nothing at all.
+  const silent = await call(env, '/signals/visitor/export', {
+    method: 'POST', headers: { Authorization: 'Visitor ' + phone.visitor_token }
+  });
+  equal(silent.status, 201, 'a bodyless export still mints a ticket');
+  equal(silent.data.podcast.attached, false, 'and reports plainly that no shelf came with it');
+  equal(silent.data.podcast.reason, 'not_sent', 'so an operator can tell the two cases apart');
+  equal(shelfRows(env).length, 0, 'and nothing is written for it');
+
+  // An unlabelled document is refused rather than guessed at, because a payload that
+  // reads as "empty" is the one that deletes an existing snapshot.
+  const blank = await exportShelf(env, phone.visitor_token, {});
+  equal(blank.status, 400, 'a body that does not say what format it is gets no ticket at all');
+  equal(blank.data.error, 'library_version_unsupported', 'named as such, so a client can fix itself');
+  equal(tableRows(env, 'signal_visitor_transfers').length, 1, 'and nothing was minted for the refusal');
+  equal(shelfRows(env).length, 0, 'nor was anything written behind it');
+
+  const empty = await exportShelf(env, phone.visitor_token, podcastLibrary({
+    subscriptions: [], shows: {}, episodes: {}, opened: {}, queue: [], progress: {}, saved: [], preferences: {}
+  }));
+  equal(empty.status, 201, 'an unsubscribed-to-nothing device transfers too');
+  equal(empty.data.podcast.reason, 'empty', 'and the answer says the shelf it was given held nothing');
+  equal(shelfRows(env).length, 0, 'and an empty shelf is stored as no shelf at all');
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: empty.data.transfer_code } });
+  equal(imported.status, 200, 'the ticket works as it always did');
+  equal(imported.data.podcast_library === undefined, true, 'and carries no podcast key to confuse an old reader');
+  const tablet = imported.data.visitor_token;
+  const feed = await visitorCall(env, '/signals/messages', { token: tablet, method: 'GET' });
+  equal(feed.data.messages.map(m => m.id).indexOf(id) >= 0, false,
+    'the notification half of the transfer is untouched by the podcast half');
+});
+
+await test('podcast: a stale snapshot cannot ride a newer ticket', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.153');
+  const first = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  equal(shelfRows(env).length, 1, 'the first ticket has a shelf attached');
+  const attached = shelfRows(env)[0];
+
+  const second = await exportShelf(env, phone.visitor_token, podcastLibrary({ saved: [], preferences: { rate: 1 } }));
+  equal(shelfRows(env).length, 1, 'the replacement shares the row rather than stacking a second one');
+  assert(second.data.transfer_code !== first.data.transfer_code, 'and it is a different ticket');
+  assert(shelfRows(env)[0].payload !== attached.payload, 'holding the snapshot the second export actually described');
+
+  // Unsubscribing between two QR codes is the case that would otherwise ship a shelf
+  // its owner deleted: no body means no snapshot, not yesterday's.
+  const third = await exportShelf(env, phone.visitor_token);
+  equal(third.data.podcast.cleared, true, 'the export with no shelf reports that it removed the old one');
+  equal(shelfRows(env).length, 0, 'and really does remove it');
+});
+
+await test('podcast: a device that could not read its own shelf leaves the one it filed alone', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.159');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  const filed = shelfRows(env)[0];
+  assert(made.data.podcast.attached === true && filed, 'a shelf is filed with the first ticket');
+
+  /* A podcast bundle that loaded too slowly is not an owner who unsubscribed, and the
+     Worker cannot tell the two apart unless the client says. Without the signal the
+     owner's own retry would destroy the snapshot it is retrying for. */
+  const blind = await exportShelf(env, phone.visitor_token, undefined, 'unavailable');
+  equal(blind.status, 201, 'the transfer still gets its ticket');
+  equal(blind.data.podcast.attached, false, 'this ticket carries no shelf');
+  equal(blind.data.podcast.reason, 'unavailable', 'named as a device that could not look, not one that had nothing');
+  equal(shelfRows(env).length, 1, 'the snapshot filed a moment ago survives it');
+  equal(shelfRows(env)[0].payload, filed.payload, 'byte for byte, rather than rewritten by the failure');
+  assert(blind.data.transfer_code !== made.data.transfer_code, 'while the older ticket is superseded as it always was');
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: blind.data.transfer_code } });
+  equal(imported.status, 200, 'and a scan of the second code still moves the identity');
+  equal(imported.data.podcast_library.shows[SHELF_SHOW].feedUrl, SHELF_FEED,
+    'on a device that is handed the shelf the failed read did not take away');
+
+  // The opposite answer stays the opposite answer: looking and finding nothing clears.
+  const empty = await exportShelf(env, phone.visitor_token, podcastLibrary({
+    subscriptions: [], shows: {}, episodes: {}, opened: {}, queue: [], progress: {}, saved: [], preferences: {}
+  }));
+  equal(empty.data.podcast.reason, 'empty', 'a device that looked and found nothing says so');
+  equal(shelfRows(env).length, 0, 'and that is what retires the snapshot');
+});
+
+await test('podcast: the cloud copy is deleted when the restore is confirmed and survives until then', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.154');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  const tablet = imported.data.visitor_token;
+  equal(shelfRows(env).length, 1, 'import alone does not delete anything — the device has only received the payload');
+
+  const retried = await readShelf(env, tablet, 'read');
+  equal(retried.status, 200, 'a device that failed to write can ask again');
+  equal(retried.data.podcast_library.shows[SHELF_SHOW].feedUrl, SHELF_FEED, 'and gets the same shelf back');
+
+  const ack = await readShelf(env, tablet, 'ack');
+  equal(ack.data.cleared, true, 'confirming the restore clears the cloud copy');
+  equal(shelfRows(env).length, 0, 'immediately, not at the next sweep');
+  const after = await readShelf(env, tablet, 'read');
+  equal(after.data.podcast_library, null, 'and a late retry finds nothing rather than an error');
+  equal((await readShelf(env, tablet, 'ack')).data.cleared, false, 'confirming twice changes nothing and says so');
+});
+
+await test('podcast: retrying a restore cannot extend how long its metadata is kept', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.155');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  const tablet = imported.data.visitor_token;
+
+  equal(shelfRows(env)[0].expires_at > made.data.expires_at, true, 'the first delivery re-arms the row for one retry window');
+  const armed = shelfRows(env)[0].expires_at;
+  const stamped = shelfRows(env)[0].delivered_at;
+
+  await readShelf(env, tablet, 'read');
+  await readShelf(env, tablet, 'read');
+  equal(shelfRows(env)[0].expires_at, armed, 'however many times it retries, the deadline does not move');
+  /* The re-arm is gated in the statement and not only in the code above it, so two
+     devices reading the same shelf at once cannot both count as a first delivery. */
+  equal(shelfRows(env)[0].delivered_at, stamped, 'and the moment of that first delivery is never restated');
+
+  expireShelf(env, 1);
+  const late = await readShelf(env, tablet, 'read');
+  equal(late.data.podcast_library, null, 'once the window closes the payload is unreachable, row or no row');
+  await visitorCall(env, '/signals/visitor/dismiss', { token: tablet, body: { id: 'a'.repeat(32) } });
+  equal(shelfRows(env).length, 0, 'and the ordinary visitor sweep takes it away rather than a scheduler');
+});
+
+await test('podcast: a snapshot is readable only by the device the identity now belongs to', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.156');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+
+  const anonymous = await visitorCall(env, '/signals/visitor/library', { body: { action: 'read' } });
+  equal(anonymous.status, 401, 'nothing is served to a caller with no credential');
+  equal(anonymous.data.error, 'visitor_required', 'and the answer does not mention podcasts');
+
+  const stranger = await issueVisitor(env, '198.51.100.157');
+  const wrong = await readShelf(env, stranger.visitor_token, 'read');
+  equal(wrong.status, 200, 'a second visitor is refused without an existence oracle');
+  equal(wrong.data.podcast_library, null, 'they receive nothing, and not a signal that somebody has something');
+
+  // The code is the only other handle a curious device has, and by the time a payload
+  // is reachable the code is already spent — so there is deliberately no route that
+  // takes one.
+  const byCode = await visitorCall(env, '/signals/visitor/library', {
+    token: stranger.visitor_token, body: { action: 'read', transfer_code: made.data.transfer_code }
+  });
+  equal(byCode.data.podcast_library, null, 'a spent ticket is not a second key to someone else\'s shelf');
+
+  const tampered = await visitorCall(env, '/signals/visitor/library', { token: stranger.visitor_token, body: { action: 'steal' } });
+  equal(tampered.data.error, 'invalid_action', 'and the route accepts two actions and no others');
+});
+
+await test('podcast: an expired snapshot never reaches a device, and its transfer still works', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.158');
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  expireShelf(env, 1);
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  equal(imported.status, 200, 'a shelf whose window closed does not stop the identity from moving');
+  equal(imported.data.podcast_library === undefined, true, 'and the device is handed nothing stale');
+  equal(shelfRows(env).length, 0, 'the sweep that ran during the import took the dead row with it');
+
+  const abandoned = await exportShelf(env, imported.data.visitor_token, podcastLibrary());
+  equal(abandoned.data.podcast.attached, true, 'a fresh ticket with a fresh shelf');
+  expireShelf(env, 1);
+  await visitorCall(env, '/signals/visitor/dismiss', { token: imported.data.visitor_token, body: { id: 'a'.repeat(32) } });
+  equal(shelfRows(env).length, 0, 'a QR nobody ever scanned leaves nothing behind once its window passes');
+});
+
+await test('podcast: a database without the library table transfers identities as it did', async () => {
+  const env = createEnv();
+  env.__raw.exec('DROP TABLE signal_visitor_library');
+  worker.visitorLibraryResetProbe();
+  equal(worker.visitorLibraryProbeState().ready, false, 'the gate starts cold rather than assuming a schema');
+  const phone = await issueVisitor(env, '198.51.100.159');
+  const id = await announce(env, 'Undertow');
+  await dismiss(env, phone.visitor_token, id);
+
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  equal(made.status, 201, 'an un-migrated database still issues a ticket');
+  equal(made.data.podcast.unsupported, true, 'and says the shelf could not be attached rather than failing');
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  equal(imported.status, 200, 'the transfer completes');
+  equal(imported.data.podcast_library === undefined, true, 'with no podcast payload and no error');
+  const feed = await visitorCall(env, '/signals/messages', { token: imported.data.visitor_token, method: 'GET' });
+  equal(feed.data.messages.map(m => m.id).indexOf(id) >= 0, false, 'and the dismissals moved as always');
+  equal((await readShelf(env, imported.data.visitor_token, 'ack')).data.unsupported, true,
+    'even the confirmation route degrades instead of throwing');
+
+  env.__raw.exec('DROP TABLE IF EXISTS signal_visitor_library');
+  worker.visitorLibraryResetProbe();
+  equal(worker.visitorLibraryProbeState().ready, false, 'a failed probe is re-checked rather than cached as truth forever');
+});
+
+await test('podcast: only the metadata a destination can use is kept, and nothing else', async () => {
+  const clean = worker.normalizeVisitorLibrary(podcastLibrary({
+    shows: {
+      [SHELF_SHOW]: Object.assign({}, podcastLibrary().shows[SHELF_SHOW], {
+        id: SHELF_SHOW, subscriberCount: 9001, feedUrl: 'https://feeds.example.org/signal-and-noise/feed.xml',
+        artUrl: 'data:image/png;base64,AAAA', title: 'Signal   &\u200e Noise \u2028',
+        evil: { nested: true }
+      })
+    }
+  }));
+  assert(!clean.error, 'an ordinary shelf with junk in it is accepted, not refused');
+  const kept = clean.value.shows[SHELF_SHOW];
+  equal(kept.id === undefined, true, 'the key is the id, so the value does not also carry one');
+  equal(kept.subscriberCount === undefined && kept.evil === undefined, true, 'fields the local store has never heard of are dropped');
+  equal(kept.artUrl === undefined, true, 'an inlined image is refused where a reference belongs');
+  equal(kept.title, 'Signal & Noise', 'invisible control characters and runs of whitespace do not survive');
+
+  // Built from text rather than a literal: "__proto__" in an object literal sets a
+  // prototype, and the payload a Worker actually sees is parsed JSON, where it is an
+  // ordinary own property. This is the shape that has to be refused.
+  const hostile = JSON.parse(JSON.stringify({
+    schemaVersion: 1,
+    subscriptions: [SHELF_SHOW],
+    shows: {
+      'feed-11111111': { feedUrl: 'javascript:alert(1)', title: 'script' },
+      'feed-22222222': { feedUrl: 'https://feeds.example.org/a.xml', artUrl: '//cdn.example.org/a.png' },
+      'feed-33333333': { feedUrl: 'https://user:hunter2@feeds.example.org/b.xml', title: 'userinfo' },
+      'feed-44444444': { feedUrl: SHELF_FEED, title: 'ok', siteUrl: 'blob:https://example.org/xyz' },
+      'feed-too-long': { feedUrl: SHELF_FEED, title: 'malformed id' }
+    }
+  }));
+  Object.defineProperty(hostile.shows, '__proto__', {
+    value: { feedUrl: SHELF_FEED, title: 'prototype' }, enumerable: true, writable: true, configurable: true
+  });
+  const refused = worker.normalizeVisitorLibrary(hostile);
+  assert(!refused.error, 'a hostile payload is sanitised rather than rejected, so a broken client cannot wedge a transfer');
+  const keptIds = Object.keys(refused.value.shows);
+  equal(keptIds.join(','), 'feed-22222222,feed-44444444',
+    'a show survives only when both its id is an id and its feed is a fetchable http(s) URL');
+  equal(refused.value.shows['feed-22222222'].artUrl === undefined, true, 'a protocol-relative cover is dropped from a record that otherwise passed');
+  equal(refused.value.shows['feed-44444444'].siteUrl === undefined, true, 'and so is a blob: link inside it');
+  equal(refused.value.subscriptions.join(','), '', 'a subscription to a show that did not survive is not a subscription');
+  assert(JSON.stringify(refused.value.shows).indexOf('__proto__') === -1,
+    'and nothing is ever filed under a name a destination would set as a property on itself');
+
+  const orphan = podcastLibrary({
+    episodes: Object.assign({}, podcastLibrary().episodes, {
+      'feed-55555555': [{ id: SHELF_EP1, title: 'An episode of a show nobody subscribes to', audioUrl: 'https://cdn.example.org/media/stray.mp3' }]
+    }),
+    progress: {
+      [SHELF_EP1]: { episodeId: SHELF_EP1, positionSec: 10, completed: false, updatedAt: SIG_NOW },
+      [SHELF_EP2]: { episodeId: SHELF_EP1, positionSec: 99, completed: false, updatedAt: SIG_NOW }
+    },
+    queue: [SHELF_EP2, SHELF_EP2, 'ep-deadbeef']
+  });
+  const tidied = worker.normalizeVisitorLibrary(orphan).value;
+  equal(Object.keys(tidied.episodes).length, 1, 'a cached list under an unknown show id is dropped with it');
+  equal(tidied.progress[SHELF_EP2] === undefined, true, 'a progress entry whose own id disagrees with its key is refused rather than renamed');
+  equal(tidied.progress[SHELF_EP1].positionSec, 10, 'while the honest one is kept');
+  equal(tidied.queue.join(','), SHELF_EP2, 'the queue is deduplicated and cannot name an episode that is not there');
+
+  const mismatched = worker.normalizeVisitorLibrary(Object.assign(podcastLibrary(), { schemaVersion: 2 }));
+  equal(mismatched.error, 'library_version_unsupported', 'a future format is named, so a client can tell the user to update');
+  equal(worker.normalizeVisitorLibrary(Object.assign(podcastLibrary(), { schemaVersion: 0 })).error, 'library_version_unsupported', 'including a version that predates this one');
+  equal(worker.normalizeVisitorLibrary('everything is a file').error, 'library_invalid', 'and a payload that is not an object at all is simply invalid');
+});
+
+await test('podcast: an oversized shelf is trimmed from what a destination can rebuild', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.160');
+
+  const fat = { schemaVersion: 1, subscriptions: [], shows: {}, episodes: {}, opened: {}, queue: [], progress: {}, saved: [], preferences: { rate: 1.5 } };
+  const paragraph = 'A long synopsis a destination can fetch from the publisher again. ';
+  for (let i = 0; i < 200; i++) {
+    const id = 'feed-' + (i + 1).toString(16).padStart(8, '0');
+    fat.subscriptions.push(id);
+    fat.shows[id] = {
+      feedUrl: 'https://feeds.example.org/show-' + i + '/feed.xml',
+      title: 'Show number ' + i + ': ' + 'recorded under the stars ',
+      etag: 'W/"' + 'v'.repeat(60) + i + '"'
+    };
+    fat.episodes[id] = [];
+    if (i < 50) {
+      for (let n = 0; n < 2; n++) {
+        fat.episodes[id].push({
+          id: 'ep-' + (i * 10 + n).toString(16).padStart(8, '0'), guid: 'g-' + i + '-' + n,
+          title: 'Episode ' + n, audioUrl: 'https://cdn.example.org/' + i + '/' + n + '.mp3',
+          description: paragraph + paragraph
+        });
+      }
+    }
+  }
+  const inputBytes = new TextEncoder().encode(JSON.stringify(fat)).length;
+  assert(inputBytes > 65536 && inputBytes < 131072,
+    'this shelf is over the storage cap but inside what a client may post, got ' + inputBytes + ' bytes');
+  const trimmed = worker.normalizeVisitorLibrary(fat);
+  assert(!trimmed.error, 'even a shelf nobody could really have is transferred rather than refused');
+  const serialized = JSON.stringify(trimmed.value);
+  const keptBytes = new TextEncoder().encode(serialized).length;
+  assert(keptBytes <= 65536, 'the snapshot fits under the cap, got ' + keptBytes + ' bytes');
+  assert(serialized.indexOf('long synopsis') === -1, 'the synopses go first, because the publisher still has them');
+  equal(Object.keys(trimmed.value.shows).length, 200, 'what cannot be rebuilt — the subscriptions themselves — is kept whole');
+  equal(trimmed.value.subscriptions.length, 200, 'in the owner\'s order, not truncated to what fit');
+  equal(trimmed.value.preferences.rate, 1.5, 'preferences are never the part that gets cut');
+  let keptEpisodes = 0;
+  for (const list of Object.values(trimmed.value.episodes)) {
+    for (const rec of list) {
+      keptEpisodes += 1;
+      assert(rec.id && rec.audioUrl && rec.description === undefined,
+        'an episode that stays keeps what a destination needs to play it and drops only what it can refetch');
+    }
+  }
+  assert(keptEpisodes > 0, 'a cached list is trimmed rather than dropped wholesale, kept ' + keptEpisodes + ' of 100');
+
+  const sent = await exportShelf(env, phone.visitor_token, fat);
+  equal(sent.data.podcast.attached, true, 'and such a shelf rides an ordinary ticket');
+  equal(sent.data.podcast.shows, 200, 'every subscription is counted as it was stored');
+  assert(sent.data.podcast.bytes <= 65536, 'the stored row is inside the same cap the client was given');
+
+  // The transport guard is separate from the shape guard: a body nobody meant to send
+  // is refused before it is parsed, not truncated.
+  const enormous = await call(env, '/signals/visitor/export', {
+    method: 'POST',
+    ip: '198.51.100.160',
+    headers: { Authorization: 'Visitor ' + phone.visitor_token },
+    body: JSON.stringify({ podcast_library: { schemaVersion: 1, shows: { [SHELF_SHOW]: { feedUrl: SHELF_FEED, title: 'x'.repeat(200000) } } } })
+  });
+  equal(enormous.status, 413, 'a body far beyond any shelf is refused outright');
+  equal(enormous.data.error, 'payload_too_large', 'with the honest name for what happened');
+});
+
+await test('podcast: a transfer with a shelf moves the notifications with it, unchanged', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.161');
+  const kept = await announce(env, 'Daywatch');
+  const dropped = await announce(env, 'Rainwatch');
+  await dismiss(env, phone.visitor_token, dropped);
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  equal(tableRows(env, 'signal_visitor_transfers').filter(r => !r.used_at).length, 1,
+    'attaching a snapshot added no ticket and spent none');
+
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  const tablet = imported.data.visitor_token;
+  equal(imported.data.dismissed_count, 1, 'the dismissal count arrived as it always has');
+  const ids = await deliveredIds(env, tablet);
+  equal(ids.indexOf(kept) >= 0, true, 'the announcement nobody dismissed is still there');
+  equal(ids.indexOf(dropped) >= 0, false, 'and the one they dismissed stays dismissed on the new device');
+  equal(shelfRows(env)[0].identity_id, imported.data.identity_id, 'the shelf is filed under the identity, not the code');
+  assert(shelfRows(env)[0].payload.indexOf(made.data.transfer_code) === -1, 'and it never contains the ticket that carried it');
+});
+
+function skyVersion(env) {
+  const row = env.__raw.prepare('SELECT version FROM signal_state WHERE singleton_id = 1').get();
+  return row ? Number(row.version) : 0;
+}
+
+await test('podcast: one visitor packing up a shelf is nobody else\'s business', async () => {
+  const env = createEnv();
+  const phone = await issueVisitor(env, '198.51.100.162');
+  const before = skyVersion(env);
+
+  const made = await exportShelf(env, phone.visitor_token, podcastLibrary());
+  equal(skyVersion(env), before, 'attaching a snapshot moved no shared counter');
+  const imported = await visitorCall(env, '/signals/visitor/import', { body: { transfer_code: made.data.transfer_code } });
+  equal(imported.status, 200, 'the transfer went through');
+  equal(skyVersion(env), before, 'so did delivering it');
+
+  // The only foreign key this feature adds, proved on the way out: a principal cannot
+  // be retired and leave a shelf behind that a later identity might be handed.
+  env.__raw.prepare('DELETE FROM signal_visitors WHERE identity_id = ?').run(phone.identity_id);
+  equal(shelfRows(env).length, 0, 'retiring the identity takes the snapshot with it');
+  equal(skyVersion(env), before, 'and none of it refetched anybody\'s sky');
+});
+
+await test('podcast: when only part of a shelf can fit, the shows at the top of the list are the part that does', async () => {
+  const wide = { schemaVersion: 1, subscriptions: [], shows: {}, episodes: {}, opened: {}, queue: [], progress: {}, saved: [] };
+  for (let i = 0; i < 200; i++) {
+    const id = 'feed-' + (i + 1).toString(16).padStart(8, '0');
+    wide.subscriptions.push(id);
+    wide.shows[id] = {
+      feedUrl: 'https://feeds.example.org/show-' + i + '/feed.xml',
+      title: 'A deliberately long show title that goes on '.repeat(4) + i,
+      etag: 'W/"' + 'v'.repeat(180) + i + '"'
+    };
+    wide.opened[id] = SIG_NOW * 1000 - i;
+  }
+  const cut = worker.normalizeVisitorLibrary(wide);
+  assert(!cut.error, 'a shelf too wide to describe is still carried, not refused');
+  const kept = Object.keys(cut.value.shows);
+  assert(kept.length < 200 && kept.length >= 1, 'some shows had to be left out, got ' + kept.length);
+  equal(kept.join(','), wide.subscriptions.slice(0, kept.length).join(','),
+    'the ones kept are the ones the owner put first, in order');
+  equal(cut.value.subscriptions.join(','), kept.join(','), 'and the subscription list is trimmed to match, so it never names a show that is not there');
+  equal(Object.keys(cut.value.opened).length, kept.length, 'every surviving record keeps the rest of its own data');
+  const first = cut.value.shows[kept[0]];
+  assert(first.feedUrl && first.etag && first.title, 'records survive whole or not at all');
+  assert(first.title.length <= 200, 'each field is capped on its own, so a cut never leaves half a title behind');
+});
+
 const failed = results.filter(r => !r.ok);
 process.stdout.write('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed\n');
 if (failed.length) {

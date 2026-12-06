@@ -278,3 +278,18 @@ CREATE TABLE IF NOT EXISTS signal_visitor_transfers (
 );
 CREATE INDEX IF NOT EXISTS idx_signal_visitor_transfers_identity ON signal_visitor_transfers(identity_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_signal_visitor_transfers_expiry ON signal_visitor_transfers(expires_at);
+-- The podcast library that rides an identity transfer. Kept equivalent to
+-- migrations/2026-12-06-visitor-podcast-library.sql: metadata only, one row per
+-- identity (never per ticket, so a spent QR cannot be replayed for a shelf), and
+-- short-lived by the Worker's own sweeps. No change-counter trigger here either.
+CREATE TABLE IF NOT EXISTS signal_visitor_library (
+ identity_id TEXT PRIMARY KEY,               -- the principal this payload belongs to
+ payload TEXT NOT NULL,                      -- metadata-only podcast JSON, capped in the Worker
+ bytes INTEGER NOT NULL,                     -- UTF-8 length of payload, for the cap and for ops
+ shows INTEGER NOT NULL DEFAULT 0,           -- subscribed shows in the snapshot
+ created_at INTEGER NOT NULL,                -- when this snapshot was attached
+ expires_at INTEGER NOT NULL,                -- ticket TTL, re-armed once delivered
+ delivered_at INTEGER DEFAULT NULL,          -- set the first time a device received it
+ FOREIGN KEY(identity_id) REFERENCES signal_visitors(identity_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_signal_visitor_library_expiry ON signal_visitor_library(expires_at);

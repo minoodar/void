@@ -1407,6 +1407,399 @@ export default async function (ctx) {
     ' console=' + (ctx.consoleErrors.length - consoleBefore) + ' ' +
     ctx.exceptions.slice(exceptionsBefore).join(' | ').slice(0, 200));
   }
+  /* ================= M. the podcast shelf rides the same QR ================= *
+   *
+   * Two devices, one browser tab, one mock Worker: the source is this page with a shelf in
+   * its own storage, the destination is the same page after the source's keys and
+   * credential are put down. What is being proved is the part no Node suite can: that a
+   * real page, loading real assets under real cache keys, moves a library across without
+   * asking a single extra question — and that the cloud copy goes away only once the
+   * destination can say it wrote. */
+  const PODCAST_KEY = 'void.podcast.v1';
+  const PODCAST_SAVED = 'void.podcast.saved.v1';
+  const SHELL_TOKEN_KEY = 'voidSignals.visitor.v1';
+  const wipe = () => evl(`localStorage.removeItem('${SHELL_TOKEN_KEY}'); sessionStorage.clear(); return true;`);
+  /* A navigation whose only difference is the fragment is a same-document hashchange, not a
+     load: the exporting document would still hold its own identity in memory and answer the
+     ticket with the "this device already has its own Void" question instead of spending it.
+     Every hand-off in this section therefore sets the hash and reloads, which is also exactly
+     what a phone does when a camera opens the address in a new tab. */
+  const scan = async (code, label) => {
+    await evl(`location.hash = ${JSON.stringify('#visitor=' + code)}; location.reload(); return true;`);
+    await ctx.waitFor("!!document.querySelector('dialog.vs-import--result')", label || 'the outcome shown', 15000);
+  };
+
+  const libraryRows = async () => ((await mock('/__visitors')).libraries) || [];
+  const exportWrites = async () => ((await mock('/__writes')).writes || []).filter((w) => w.kind === 'export').length;
+  const ackWrites = async () => ((await mock('/__writes')).writes || []).filter((w) => w.kind === 'library-ack').length;
+  /* The confirmation now runs on its own, detached from the visitor's answer, so a test that
+     reads the cloud table right after the dialog appears is racing a request that is allowed to
+     take its time. Waiting for the journal entry is the only honest way to see the settled row
+     count — and the gap before it is exactly the thing M11 measures. */
+  const waitAcks = async (count, ms) => {
+    const until = Date.now() + (ms || 8000);
+    for (;;) {
+      if (await ackWrites() >= count) return true;
+      if (Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  const seedShelf = (count) => evl(`
+    var S = window.VoidPodcastStore;
+    if (!S) return { error: 'no-store' };
+    var st = S.create(), i, id;
+    for (i = 0; i < ${count}; i++) {
+      id = 'feed-' + (0x1a2b3000 + i).toString(16).slice(0, 8);
+      st.registerShow({ id: id, title: 'Signal & Noise ' + i,
+        feedUrl: 'https://feeds.example.org/' + i + '/feed.xml',
+        artUrl: 'https://cdn.example.org/' + i + '.jpg',
+        description: 'A programme about ' + 'x'.repeat(80) },
+        [{ id: 'ep-' + (0x2b3c4000 + i).toString(16).slice(0, 8), title: 'Episode ' + i,
+           url: 'https://cdn.example.org/' + i + '1.mp3', description: 'Notes on episode ' + i }]);
+      st.subscribe(id);
+      st.markOpened(id);
+    }
+    st.setProgress('ep-' + (0x2b3c4000).toString(16).slice(0, 8), 240, 900, false);
+    st.saveEpisode({ id: 'ep-99999999', title: 'A saved episode', showTitle: 'Signal & Noise 0',
+      showId: 'feed-' + (0x1a2b3000).toString(16).slice(0, 8),
+      showFeedUrl: 'https://feeds.example.org/0/feed.xml',
+      audioUrl: 'https://cdn.example.org/saved.mp3', audioType: 'audio/mpeg',
+      durationSec: 1500, savedAt: Date.now() });
+    st.setRate(1.5);
+    st.setVolume(0.6);
+    return { shows: st.getState().subscriptions.length, saved: st.getSaved().length,
+             main: (localStorage.getItem('${PODCAST_KEY}') || '').length };`);
+
+  await wipe();
+  await evl(`localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}'); return true;`);
+  await ctx.navigate(PAGE);
+  await evl('location.reload(); return true;');
+  await ctx.waitFor("!!window.VoidPodcastTransfer && document.querySelectorAll('#void-signals-layer .vs-sig').length === 3",
+    'M0 clean device with the transfer module', 20000);
+  const transferModule = await evl(`
+    return { api: typeof window.VoidPodcastTransfer, collect: typeof window.VoidPodcastTransfer.collect,
+             store: typeof window.VoidPodcastStore, shelf: localStorage.getItem('${PODCAST_KEY}') };`);
+  say('M0 the transfer module is on the page and the podcast bundle is not loaded until something needs it',
+    transferModule.api === 'object' && transferModule.collect === 'function' &&
+    transferModule.store === 'undefined' && transferModule.shelf === null,
+    JSON.stringify(transferModule));
+
+  const firstCollect = await evl(`return window.VoidPodcastTransfer.collect().then(function (r) {
+      return { reason: r.reason, shows: r.shows, store: typeof window.VoidPodcastStore };
+    });`);
+  say('M1 a device with nothing to send says so, and the bundle arrives on demand for the asking',
+    firstCollect.reason === 'empty' && firstCollect.shows === 0 && firstCollect.store === 'object',
+    JSON.stringify(firstCollect));
+
+  await ctx.waitFor("!!document.querySelector('#void-signals-layer .vs-sig')", 'M1 stars still painted', 8000);
+  const bare = await evl(`
+    return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+      var d = document.querySelector('dialog.vs-transfer');
+      var note = d ? (d.querySelector('.vs-transfer__note') || {}).textContent : '';
+      return { code: (r.data || {}).transfer_code || '', podcast: (r.data || {}).podcast || null,
+               note: String(note), rows: 0 };
+    });`);
+  const bareRows = await libraryRows();
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  say('M2 an empty shelf makes the transfer exactly what it was: no sentence about shows, no row in the cloud',
+    /^[0-9a-f]{32}$/.test(bare.code) && bare.podcast && bare.podcast.attached === false &&
+    !/podcast show/i.test(bare.note) && bareRows.length === 0,
+    JSON.stringify({ attached: bare.podcast && bare.podcast.attached, rows: bareRows.length,
+                     note: bare.note.slice(-58) }));
+
+  const shelf = await seedShelf(3);
+  const sourceBytes = await evl(`return (localStorage.getItem('${PODCAST_KEY}') || '').length;`);
+  const carried = await evl(`
+    return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+      var d = document.querySelector('dialog.vs-transfer');
+      var note = d ? (d.querySelector('.vs-transfer__note') || {}).textContent : '';
+      return { code: (r.data || {}).transfer_code || '', podcast: (r.data || {}).podcast || null,
+               note: String(note), again: (localStorage.getItem('${PODCAST_KEY}') || '').length };
+    });`);
+  const carriedRows = await libraryRows();
+  const payloadShape = await evl(`
+    return window.VoidPodcastTransfer.collect().then(function (r) {
+      var text = JSON.stringify(r.payload);
+      return { shows: r.shows, bytes: r.bytes, dataUrl: text.indexOf('data:') >= 0,
+               base64: /base64/i.test(text), blobUrl: text.indexOf('blob:') >= 0 };
+    });`);
+  say('M3 a shelf makes the same export carry it: three shows filed against the identity, and the dialog says so',
+    shelf.shows === 3 && /^[0-9a-f]{32}$/.test(carried.code) && carried.code !== bare.code &&
+    carried.podcast && carried.podcast.attached === true && carried.podcast.shows === 3 &&
+    /3 shows on your podcast shelf/.test(carried.note) && carriedRows.length === 1 &&
+    carriedRows[0].shows === 3 && carriedRows[0].bytes > 200 && carriedRows[0].bytes < 65536,
+    JSON.stringify({ podcast: carried.podcast, row: carriedRows[0], note: carried.note.slice(-72) }));
+  say('M4 metadata only, and the device that exported is left exactly as it was',
+    payloadShape.shows === 3 && payloadShape.bytes < 65536 && payloadShape.dataUrl === false &&
+    payloadShape.base64 === false && payloadShape.blobUrl === false &&
+    carried.again === sourceBytes && sourceBytes > 0,
+    JSON.stringify(payloadShape) + ' storage=' + sourceBytes + '->' + carried.again);
+
+  const exportsBefore = await exportWrites();
+  const reused = await evl(`
+    return window.VoidSignalsPublic.exportIdentity().then(function (r) {
+      var d = document.querySelector('dialog.vs-transfer');
+      return { reused: !!r.reused, code: r.code || '', shown: d ? (d.querySelector('.vs-transfer__code') || {}).textContent : '' };
+    });`);
+  const exportsAfter = await exportWrites();
+  say('M5 asking again with nothing changed re-shows the same code and sends no second export',
+    reused.reused === true && reused.code === carried.code && exportsAfter === exportsBefore,
+    JSON.stringify({ reused: reused.reused, same: reused.code === carried.code,
+                     exports: exportsAfter - exportsBefore }));
+
+  await evl(`
+    var st = window.VoidPodcastStore.create();
+    var id = 'feed-' + (0x1a2b3009).toString(16).slice(0, 8);
+    st.registerShow({ id: id, title: 'Late night addition', feedUrl: 'https://feeds.example.org/9/feed.xml' }, []);
+    st.subscribe(id);
+    return st.getState().subscriptions.length;`);
+  const afterChange = await evl(`
+    return window.VoidSignalsPublic.exportIdentity().then(function (r) {
+      return { reused: !!r.reused, code: r.code || (r.data || {}).transfer_code || '',
+               podcast: (r.data || {}).podcast || r.podcast || null };
+    });`);
+  const changedRows = await libraryRows();
+  say('M6 a show added while a code sat open supersedes it rather than shipping a shelf that is short one',
+    afterChange.reused === false && afterChange.code !== carried.code &&
+    changedRows.length === 1 && changedRows[0].shows === 4,
+    JSON.stringify({ reused: afterChange.reused, fresh: afterChange.code !== carried.code,
+                     row: changedRows[0] }));
+  const DEST_CODE = afterChange.code;
+
+  /* M2–M6 make the code, so the transfer dialog they open is left standing; it belongs to the
+     document this tab is about to throw away, and the scan below is a real reload. */
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await wipe();
+  await evl(`localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}'); return true;`);
+  await scan(DEST_CODE, 'M7 outcome shown');
+  /* Read the table before the confirmation has had a chance to land. Whether it is 1 or 0 here
+     depends on how fast localhost answered, which is why the assertion is about the dialog: the
+     visitor is told their scan worked while the cloud row may still be standing. */
+  const rowsAtDialog = await libraryRows();
+  const landed = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    var state = null, saved = null;
+    try { state = JSON.parse(localStorage.getItem('${PODCAST_KEY}') || 'null'); } catch (e) {}
+    try { saved = JSON.parse(localStorage.getItem('${PODCAST_SAVED}') || 'null'); } catch (e) {}
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' '),
+             shows: state ? Object.keys(state.shows || {}).length : -1,
+             subs: state ? (state.subscriptions || []).length : -1,
+             episodes: state ? Object.keys(state.episodes || {}).length : -1,
+             progress: state ? Object.keys(state.progress || {}).length : -1,
+             rate: state ? state.rate : null, volume: state ? state.volume : null,
+             saved: saved ? (saved.saved || []).length : -1 };`);
+  say('M7 the scan alone put the library on the other device: shows, episodes, position, saved, preferences',
+    landed.title === 'Linked' && landed.shows === 4 && landed.subs === 4 && landed.episodes >= 3 &&
+    landed.progress === 1 && landed.rate === 1.5 && landed.volume === 0.6 && landed.saved === 1 &&
+    /podcasts came with it|4 shows/i.test(landed.lines),
+    JSON.stringify(landed));
+  await tap('dialog.vs-import--result .vs-import__button');
+  await ctx.waitFor("!document.querySelector('dialog.vs-import--result')", 'M7 outcome closes', 5000);
+  const ackLanded = await waitAcks(1, 8000);
+  const landedRows = await libraryRows();
+  say('M8 the cloud copy is gone the moment the destination says it wrote, and nothing is held back',
+    ackLanded && landedRows.length === 0 && (await evl(`return window.VoidSignalsPublic.pendingShelf();`)) === false,
+    'acked=' + ackLanded + ' rows=' + landedRows.length + ' atDialog=' + rowsAtDialog.length);
+
+  /* Now the same transfer against a device whose storage refuses the write. The refusal is
+     installed as a document hook rather than with an evaluate, because the boot import runs
+     before anything could be patched from outside, and it is gated on a sessionStorage
+     flag so that every other navigation in this suite gets the real Storage back. */
+  await ctx.stubOnNewDocument(`(function () {
+    try {
+      if (sessionStorage.getItem('probe:breakPodcast') !== '1') return;
+      var real = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        if (String(k).indexOf('${PODCAST_KEY}') === 0) {
+          var e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e;
+        }
+        return real.apply(this, arguments);
+      };
+    } catch (e) {}
+  })();`);
+  const againCode = await evl(`
+    return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+      return (r.data || {}).transfer_code || '';
+    });`);
+  await wipe();
+  await evl(`localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}');
+    sessionStorage.setItem('probe:breakPodcast', '1'); return true;`);
+  await scan(againCode, 'M9 outcome after a refused write');
+  const refusedWrite = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' '),
+             pending: window.VoidSignalsPublic.pendingShelf(),
+             shelf: localStorage.getItem('${PODCAST_KEY}') };`);
+  const waitingRows = await libraryRows();
+  say('M9 a full storage loses the shows to nobody: the link still happens, the device says it will try again, and the cloud keeps the shelf',
+    refusedWrite.title === 'Linked' && /could not be written/i.test(refusedWrite.lines) &&
+    refusedWrite.pending === true && refusedWrite.shelf === null &&
+    waitingRows.length === 1 && waitingRows[0].delivered_at !== null,
+    JSON.stringify({ said: refusedWrite.lines.slice(0, 64), pending: refusedWrite.pending,
+                     row: waitingRows[0] && { shows: waitingRows[0].shows, delivered: !!waitingRows[0].delivered_at } }));
+  await tap('dialog.vs-import--result .vs-import__button');
+
+  /* A reload is the retry: a fresh document, the flag gone so the real Storage is back, and the
+     credential and the held shelf still in this tab. */
+  await evl(`sessionStorage.removeItem('probe:breakPodcast'); location.hash = ''; location.reload(); return true;`);
+  await ctx.waitFor(`!!localStorage.getItem('${PODCAST_KEY}')`, 'M10 the retry wrote the shelf', 20000);
+  const retried = await evl(`
+    var state = null;
+    try { state = JSON.parse(localStorage.getItem('${PODCAST_KEY}') || 'null'); } catch (e) {}
+    return { shows: state ? Object.keys(state.shows || {}).length : -1,
+             pending: window.VoidSignalsPublic.pendingShelf(),
+             patched: String(Storage.prototype.setItem).indexOf('QuotaExceededError') >= 0 };`);
+  const retriedRows = await libraryRows();
+  say('M10 the next load of the same page finishes what the scan started and only then deletes the cloud copy',
+    retried.shows === 4 && retried.pending === false && retried.patched === false &&
+    retriedRows.length === 0,
+    JSON.stringify({ shows: retried.shows, pending: retried.pending, rows: retriedRows.length }));
+
+  /* ---------------- the three shapes the corrections were made for ----------------
+     Everything above proves a shelf arrives. These prove what happens when it cannot: a
+     confirmation the network is slow to carry, a device that is temporarily blind to its own
+     library, and a backend older than the feature. The first version of this flow answered all
+     three the same way — with a promise it had no way to keep. */
+  await mock('/__reset');
+  await wipe();
+  await ctx.navigate(PAGE);
+  await evl('location.reload(); return true;');
+  await ctx.waitFor("!!window.VoidPodcastTransfer && document.querySelectorAll('#void-signals-layer .vs-sig').length === 3",
+    'M11 a clean device with the transfer module', 20000);
+  /* The bundle is only fetched when something asks for it, so asking is part of setting up —
+     and the shelf this document remembers from M10 has to go first, or "3 shows" would be 4. */
+  await evl(`localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}');
+    return window.VoidPodcastTransfer.collect().then(function (r) { return r.reason; });`);
+  await seedShelf(3);
+  await mock('/__lag?library=4000');
+  const slowExport = await evl(`
+    return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+      var d = document.querySelector('dialog.vs-transfer');
+      return { code: (r.data || {}).transfer_code || '', podcast: (r.data || {}).podcast || null,
+               note: d ? String((d.querySelector('.vs-transfer__note') || {}).textContent) : '' };
+    });`);
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await wipe();
+  await evl(`localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}'); return true;`);
+  await scan(slowExport.code, 'M11 the confirmation appeared');
+  const slowLanded = await evl(`
+    var d = document.querySelector('dialog.vs-import--result');
+    return { title: d.querySelector('.vs-import__title').textContent,
+             lines: [].map.call(d.querySelectorAll('.vs-import__line'), function (p) { return p.textContent; }).join(' '),
+             pending: window.VoidSignalsPublic.pendingShelf() };`);
+  const slowRows = await libraryRows();
+  const slowAcked = await waitAcks(1, 15000);
+  const slowCleared = await libraryRows();
+  await mock('/__lag?library=0');
+  say('M11 a stalled acknowledgement cannot hold the answer hostage: Linked is shown while the cloud row still stands, and the row clears afterwards',
+    slowExport.podcast && slowExport.podcast.attached === true && /3 show/.test(slowExport.note) &&
+    slowLanded.title === 'Linked' && /podcasts came with it|3 shows/i.test(slowLanded.lines) &&
+    slowRows.length === 1 && slowLanded.pending === false &&
+    slowAcked === true && slowCleared.length === 0,
+    JSON.stringify({ title: slowLanded.title, pending: slowLanded.pending,
+                     rowsAtDialog: slowRows.length, acked: slowAcked, rowsAfter: slowCleared.length }));
+
+  /* The blind device: the store bundle is asked for by injecting a script tag, so breaking it
+     means breaking that injection, at boot, before anything could be patched from outside. A
+     document hook on a flag does it, and the flag is dropped for every later navigation. */
+  await ctx.stubOnNewDocument(`(function () {
+    try {
+      if (sessionStorage.getItem('probe:breakStore') !== '1') return;
+      var real = Node.prototype.appendChild;
+      Node.prototype.appendChild = function (node) {
+        try {
+          if (node && node.tagName === 'SCRIPT' && String(node.src || '').indexOf('podcast-store.js') >= 0) {
+            node.src = 'probe-no-such-store.js';
+          }
+        } catch (e) {}
+        return real.apply(this, arguments);
+      };
+    } catch (e) {}
+  })();`);
+  const filed = await evl(`
+    return window.VoidPodcastTransfer.collect().then(function (c) {
+      return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+        var d = document.querySelector('dialog.vs-transfer');
+        return { reason: c.reason, shows: c.shows, podcast: (r.data || {}).podcast || null,
+                 note: d ? String((d.querySelector('.vs-transfer__note') || {}).textContent) : '' };
+      });
+    });`);
+  const filedRows = await libraryRows();
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await evl(`sessionStorage.setItem('probe:breakStore', '1'); location.reload(); return true;`);
+  await ctx.waitFor("!!window.VoidPodcastTransfer && document.querySelectorAll('#void-signals-layer .vs-sig').length === 3",
+    'M12 the blind device loaded', 20000);
+  const blind = await evl(`
+    return window.VoidPodcastTransfer.collect().then(function (c) {
+      return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+        var d = document.querySelector('dialog.vs-transfer');
+        return { reason: c.reason, ok: c.ok, store: typeof window.VoidPodcastStore,
+                 code: (r.data || {}).transfer_code || '', podcast: (r.data || {}).podcast || null,
+                 note: d ? String((d.querySelector('.vs-transfer__note') || {}).textContent) : '' };
+      });
+    });`);
+  const blindRows = await libraryRows();
+  const blindExports = ((await mock('/__writes')).writes || []).filter((w) => w.kind === 'export');
+  say('M12 a device that cannot read its own library says so and leaves the snapshot it filed alone: no row destroyed, no claim made',
+    filed.podcast && filed.podcast.attached === true && filedRows.length === 1 &&
+    blind.store === 'undefined' && blind.ok === false && blind.reason === 'unavailable' &&
+    blind.podcast && blind.podcast.attached === false && blind.podcast.reason === 'unavailable' &&
+    !/podcast shelf/i.test(blind.note) && blindRows.length === 1 && blindRows[0].shows === 3 &&
+    blindExports[blindExports.length - 1].state === 'unavailable',
+    JSON.stringify({ collect: blind.reason, store: blind.store, said: blind.podcast,
+                     row: blindRows[0] && { shows: blindRows[0].shows },
+                     note: /podcast shelf/.test(blind.note) }));
+
+  /* The backend older than the feature: it mints the ticket, ignores the field, and says
+     nothing about shows. The page must repeat that silence rather than describe a shelf. */
+  await evl(`sessionStorage.removeItem('probe:breakStore'); location.reload(); return true;`);
+  await ctx.waitFor("!!window.VoidPodcastTransfer", 'M13 the sighted device loaded', 20000);
+  await mock('/__shelf?state=off');
+  const legacy = await evl(`
+    return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+      var d = document.querySelector('dialog.vs-transfer');
+      return { podcast: (r.data || {}).podcast === undefined ? 'absent' : (r.data || {}).podcast,
+               code: (r.data || {}).transfer_code || '',
+               note: d ? String((d.querySelector('.vs-transfer__note') || {}).textContent) : '' };
+    });`);
+  const legacyRows = await libraryRows();
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  await mock('/__shelf?state=on');
+  say('M13 a Worker that cannot carry a shelf gets no claim about one: no podcast answer, no sentence in the note, and the filed row untouched',
+    legacy.podcast === null && /^[0-9a-f]{32}$/.test(legacy.code) &&
+    !/podcast shelf/i.test(legacy.note) &&
+    legacyRows.length === 1 && legacyRows[0].shows === 3,
+    JSON.stringify({ podcast: legacy.podcast, code: legacy.code.slice(0, 6), rows: legacyRows.length,
+                     claim: /podcast shelf/i.test(legacy.note) }));
+
+  /* And the case the previous paragraph must not swallow: a device that really does have
+     nothing still retires what it filed, or a retired shelf would sit in the cloud forever. */
+  const emptied = await evl(`
+    localStorage.removeItem('${PODCAST_KEY}'); localStorage.removeItem('${PODCAST_SAVED}');
+    return window.VoidPodcastTransfer.collect().then(function (c) {
+      return window.VoidSignalsPublic.exportIdentity(true).then(function (r) {
+        var d = document.querySelector('dialog.vs-transfer');
+        return { reason: c.reason, podcast: (r.data || {}).podcast || null,
+                 note: d ? String((d.querySelector('.vs-transfer__note') || {}).textContent) : '' };
+      });
+    });`);
+  const emptiedRows = await libraryRows();
+  await tap('dialog.vs-transfer .vs-transfer__close');
+  say('M14 looked-and-found-nothing is still an answer: an empty shelf retires the snapshot it filed',
+    emptied.reason === 'empty' && emptied.podcast && emptied.podcast.attached === false &&
+    !/podcast shelf/i.test(emptied.note) && emptiedRows.length === 0,
+    JSON.stringify({ reason: emptied.reason, podcast: emptied.podcast, rows: emptiedRows.length }));
+
+  const mErrors = await evl(`return window.VoidSignalsPublic.counts();`);
+  say('M15 the whole shelf flow ran without a page error or an unhandled exception',
+    ctx.exceptions.length === 0 && ctx.consoleErrors.length === 0,
+    'exceptions=' + JSON.stringify(ctx.exceptions.slice(0, 2)) +
+    ' console=' + JSON.stringify(ctx.consoleErrors.slice(0, 2)) +
+    ' lastError=' + mErrors.lastError);
+  await ctx.shot('podcast-transfer');
+
   await ctx.shot('visitor-identity');
   return { pass: true };
 }

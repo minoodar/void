@@ -136,6 +136,9 @@
     invalid_transfer: 'That code is not usable. Codes are single-use and expire in minutes, so ask for a new one.',
     transfer_limit: 'You have used several codes already. Wait an hour before making another.',
     too_many_identities: 'This network has created many identities just now. Wait an hour before trying again.',
+    library_invalid: 'The podcast library could not be read. The transfer can be tried again without it.',
+    library_version_unsupported: 'This browser’s podcast library is from another version. Update both devices and try again.',
+    library_too_large: 'Too many saved episodes to move at once. The transfer went through without them.',
     invalid_json: 'The request could not be read.',
     payload_too_large: 'That request is too large to send.',
     metadata_too_large: 'Too much extra data was attached to the message.',
@@ -335,10 +338,20 @@
           });
         });
       },
-      export: function () {
-        return call('/signals/visitor/export', { method: 'POST', body: {} }).then(function (r) {
+      export: function (library, libraryState) {
+        /* The shelf rides the same request as the ticket. Sending nothing is what an
+           older client does, and the worker treats it as "no library attached" — which
+           retires any snapshot it holds. A device that could not read its own shelf says
+           so instead, because "I don't know" is not permission to delete. */
+        return call('/signals/visitor/export', {
+          method: 'POST', body: library ? { podcast_library: library }
+            : (libraryState === 'unavailable' ? { library_state: 'unavailable' } : {})
+        }).then(function (r) {
           return done(r, function (d) {
-            return { transfer_code: d.transfer_code, expires_at: d.expires_at, server_time: d.server_time };
+            return {
+              transfer_code: d.transfer_code, expires_at: d.expires_at,
+              server_time: d.server_time, podcast: d.podcast || null
+            };
           });
         });
       },
@@ -349,10 +362,27 @@
               return {
                 identity_id: d.identity_id, visitor_token: d.visitor_token || null,
                 dismissed_count: Number(d.dismissed_count) || 0,
-                dismissal_version: Number(d.dismissal_version) || 0, server_time: d.server_time
+                dismissal_version: Number(d.dismissal_version) || 0, server_time: d.server_time,
+                podcast_library: d.podcast_library || null
               };
             });
           });
+      },
+      /* The retry channel for a destination that received a shelf and could not write
+         it. read asks again with the credential this device now holds; ack is the
+         confirmation that deletes the cloud copy. Both are addressed by identity,
+         never by a transfer code, because the code is spent by the time this matters. */
+      library: function (action) {
+        return call('/signals/visitor/library', {
+          method: 'POST', body: { action: action === 'ack' ? 'ack' : 'read' }
+        }).then(function (r) {
+          return done(r, function (d) {
+            return {
+              action: d.action, podcast_library: d.podcast_library || null,
+              cleared: !!d.cleared, unsupported: !!d.unsupported, server_time: d.server_time
+            };
+          });
+        });
       },
       dismiss: function (id) {
         return call('/signals/visitor/dismiss', { method: 'POST', body: { id: id } }).then(function (r) {

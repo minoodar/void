@@ -2124,7 +2124,7 @@ async function autoSignalWithdraw(env, source, sourceId, now) {
  * Worker before the migration is applied must still serve the public feed. The
  * longer names come first so the alternation cannot settle for a prefix. */
 function isMissingSignalsTable(error) {
-  return /no such table:\s*(signal_visitor_credentials|signal_visitor_dismissals|signal_visitor_transfers|signal_visitors|signal_messages|star_profiles|star_profile_versions|star_profile_assignments|signal_state)\b/i
+  return /no such table:\s*(signal_visitor_credentials|signal_visitor_dismissals|signal_visitor_transfers|signal_visitor_library|signal_visitors|signal_messages|star_profiles|star_profile_versions|star_profile_assignments|signal_state)\b/i
     .test(String((error && error.message) || error || ''));
 }
 
@@ -2430,6 +2430,405 @@ const VISITOR_DISMISSAL_RETENTION_SEC = 90 * DAY_SEC;
 const VISITOR_CREDENTIAL_IDLE_SEC = 180 * DAY_SEC;
 const VISITOR_TRANSFER_RETIRE_SEC = DAY_SEC;
 
+/* ---- The podcast library that rides a transfer ticket ---------------------
+   Audio never travels. What is stored is what a device needs to rebuild its own
+   shelf: feed URLs, display metadata, ordering, queue and playback position. The
+   destination streams each episode from its publisher, exactly as the source
+   does. Field names and limits mirror podcast-store.js so the two ends agree
+   without a translation layer.
+
+   Every reference must be an absolute http(s) URL with no credentials in it. A
+   data: document is how an audio file or an artwork blob smuggles itself into a
+   JSON payload, so it is refused rather than resized, and a relative URL would
+   resolve against the Worker instead of the publisher. */
+const VISITOR_LIBRARY_MAX_BYTES = 65536;                 // triple the client's own ceiling
+// Reading the request before normalizing it has to allow for the JSON the client
+// wraps around the payload and for the whitespace a browser does not remove.
+const VISITOR_LIBRARY_BODY_MAX_BYTES = 2 * VISITOR_LIBRARY_MAX_BYTES;
+const VISITOR_LIBRARY_SHOWS_MAX = 200;
+const VISITOR_LIBRARY_EPISODES_PER_SHOW_MAX = 100;       // podcast-store.js EPISODE_CAP
+const VISITOR_LIBRARY_EPISODES_MAX = 500;
+const VISITOR_LIBRARY_PROGRESS_MAX = 500;                // podcast-store.js PROGRESS_CAP
+const VISITOR_LIBRARY_SAVED_MAX = 100;
+const VISITOR_LIBRARY_QUEUE_MAX = 100;
+// Until a device actually receives the payload it lives exactly as long as the
+// ticket that carried it. Delivery re-arms this shorter window instead of
+// extending anything, so a restore that failed mid-way can be retried without the
+// snapshot ever outliving the transfer it belongs to. Confirmation deletes it.
+const VISITOR_LIBRARY_GRACE_SEC = 30 * 60;
+
+/* Field names and limits are podcast-store.js's own — sanitizeShow,
+ * sanitizeEpisode, sanitizeSnapshot, parseState — because the payload is the
+ * document a device already exports for itself (exportPayload()), stored as given
+ * and handed back to be read by the same local code that wrote it. Nothing is
+ * renamed in transit, so neither end needs a translation layer, and a destination
+ * re-runs its own guards over every field it is handed.
+ *
+ * Ids live in the keys, not the values, exactly as they do on disk: a show id is
+ * "feed-" plus FNV-1a of the normalized feed URL, an episode id is "ep-" plus
+ * FNV-1a of the feed URL and guid. Both are pure functions of portable data, so
+ * they mean the same thing on every device. The strict patterns are what stop a
+ * payload naming a key that a destination would then set as a property on an
+ * object — a show called __proto__ is not an id. */
+const LIB_TEXT = 0, LIB_URL = 1, LIB_INT = 2, LIB_BOOL = 3, LIB_SHOW_ID = 4, LIB_EPISODE_ID = 5;
+const VISITOR_SHOW_ID_REGEX = /^feed-[0-9a-f]{8}$/;
+const VISITOR_EPISODE_ID_REGEX = /^ep-[0-9a-f]{8}$/;
+// U+200B..U+200F covers zero-width joiners, marks and the left/right overrides a
+// title can hide a direction change behind; U+2061..U+2064 are the invisible
+// math operators. Letters uses its own narrower set; a shelf carries strings whose
+// only job is to be read back on another screen, so nothing invisible survives.
+const LIB_INVISIBLE_REGEX = /[\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+const LIB_TIMESTAMP_MAX = 4102444800000; // 2100-01-01, in milliseconds
+const LIB_SHOW = {
+  title: [LIB_TEXT, 200], titleFa: [LIB_TEXT, 200], publisher: [LIB_TEXT, 120],
+  feedUrl: [LIB_URL], resolvedFeedUrl: [LIB_URL], siteUrl: [LIB_URL],
+  artUrl: [LIB_URL], initials: [LIB_TEXT, 4], etag: [LIB_TEXT, 200],
+  lastModified: [LIB_TEXT, 100], addedAt: [LIB_INT], lastFetchedAt: [LIB_INT],
+  siteUrlCheckedAt: [LIB_INT]
+};
+const LIB_EPISODE = {
+  id: [LIB_EPISODE_ID], guid: [LIB_TEXT, 500], title: [LIB_TEXT, 300], titleFa: [LIB_TEXT, 300],
+  publishedAt: [LIB_TEXT, 40], description: [LIB_TEXT, 600], audioUrl: [LIB_URL],
+  audioType: [LIB_TEXT, 100], artUrl: [LIB_URL], chaptersUrl: [LIB_URL],
+  durationSec: [LIB_INT], seasonNum: [LIB_INT], episodeNum: [LIB_INT]
+};
+const LIB_SNAPSHOT = {
+  id: [LIB_EPISODE_ID], showId: [LIB_SHOW_ID], showTitle: [LIB_TEXT, 200], title: [LIB_TEXT, 300],
+  showFeedUrl: [LIB_URL], audioUrl: [LIB_URL], audioType: [LIB_TEXT, 100],
+  durationSec: [LIB_INT], publishedAt: [LIB_TEXT, 40], artUrl: [LIB_URL],
+  description: [LIB_TEXT, 600], savedAt: [LIB_INT], guid: [LIB_TEXT, 500]
+};
+const LIB_PROGRESS = {
+  episodeId: [LIB_EPISODE_ID], positionSec: [LIB_INT], completed: [LIB_BOOL], updatedAt: [LIB_INT]
+};
+
+function libraryText(value, max) {
+  if (typeof value !== 'string') return null;
+  const clean = value.normalize('NFC').replace(CONTROL_OR_BIDI_REGEX, '')
+    .replace(LIB_INVISIBLE_REGEX, '').replace(/\s+/g, ' ').trim();
+  return clean ? clean.slice(0, max) : null;
+}
+
+/* The store keeps wall-clock milliseconds (Date.now()), so the ceiling has to be
+ * expressed in them: an epoch-second limit would quietly discard every timestamp a
+ * shelf carries, and a destination would lose the ordering it restores by. */
+function libraryInt(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n <= LIB_TIMESTAMP_MAX ? Math.floor(n) : null; // 2100-01-01: no absurd timestamps
+}
+
+// A reference, or nothing. The hostname test rejects "https://", the credentials
+// test rejects a token hidden as userinfo, and the scheme test rejects data:,
+// blob: and javascript: before any of them reaches a destination device.
+function libraryUrl(value) {
+  if (typeof value !== 'string') return null;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch (e) {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!url.hostname || url.username || url.password) return null;
+  return url.href.length <= 2048 ? url.href : null;
+}
+
+function libraryId(value, pattern) {
+  return typeof value === 'string' && pattern.test(value) ? value : null;
+}
+
+// One record against one shape. Unknown keys are dropped, an unusable value is
+// dropped with them, and a record missing what it is named for is dropped whole —
+// an episode with no id has no progress to carry, and a show with no feed URL is a
+// title nobody can re-fetch.
+function libraryRecord(source, shape, require) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+  const out = {};
+  for (const field of Object.keys(shape)) {
+    const raw = source[field];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const rule = shape[field];
+    let value = null;
+    if (rule[0] === LIB_TEXT) value = libraryText(raw, rule[1]);
+    else if (rule[0] === LIB_URL) value = libraryUrl(raw);
+    else if (rule[0] === LIB_INT) value = libraryInt(raw);
+    else if (rule[0] === LIB_BOOL) value = raw === true ? true : (raw === false ? false : null);
+    else if (rule[0] === LIB_SHOW_ID) value = libraryId(raw, VISITOR_SHOW_ID_REGEX);
+    else if (rule[0] === LIB_EPISODE_ID) value = libraryId(raw, VISITOR_EPISODE_ID_REGEX);
+    if (value === null || value === false) continue;
+    out[field] = value;
+  }
+  if (require) {
+    for (const field of require) if (out[field] === undefined) return null;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function libraryObjectMap(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+// shows: { showId: record }. The key is checked the same way a field is, because a
+// destination will use it as a property name, and "__proto__" is not a show id.
+function libraryShows(map) {
+  const out = {};
+  if (!map) return out;
+  for (const key of Object.keys(map)) {
+    if (Object.keys(out).length >= VISITOR_LIBRARY_SHOWS_MAX) break;
+    if (!VISITOR_SHOW_ID_REGEX.test(key)) continue;
+    const rec = libraryRecord(map[key], LIB_SHOW, ['feedUrl']);
+    if (rec) out[key] = rec;
+  }
+  return out;
+}
+
+// episodes: { showId: [record] }. A show that did not survive takes its cached
+// episode list with it — an episode of a show nobody subscribes to is not a shelf,
+// it is somebody else's leftover.
+function libraryEpisodes(map, showIds) {
+  const out = {};
+  if (!map) return out;
+  let total = 0;
+  for (const key of Object.keys(map)) {
+    if (!VISITOR_SHOW_ID_REGEX.test(key) || showIds.indexOf(key) < 0) continue;
+    if (total >= VISITOR_LIBRARY_EPISODES_MAX) break;
+    const kept = [];
+    const seen = new Set();
+    const list = Array.isArray(map[key]) ? map[key] : [];
+    for (const raw of list) {
+      if (kept.length >= VISITOR_LIBRARY_EPISODES_PER_SHOW_MAX) break;
+      if (total >= VISITOR_LIBRARY_EPISODES_MAX) break;
+      const rec = libraryRecord(raw, LIB_EPISODE, ['id']);
+      if (!rec || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      kept.push(rec);
+      total += 1;
+    }
+    if (kept.length) out[key] = kept;
+  }
+  return out;
+}
+
+// opened: { showId: epoch }, the store's own "last opened here" marker.
+function libraryOpened(map, showIds) {
+  const out = {};
+  if (!map) return out;
+  for (const key of Object.keys(map)) {
+    if (!VISITOR_SHOW_ID_REGEX.test(key) || showIds.indexOf(key) < 0) continue;
+    const when = libraryInt(map[key]);
+    if (when !== null) out[key] = when;
+  }
+  return out;
+}
+
+// subscriptions and queue are ordered lists of ids, and their order is the point:
+// it is the owner's arrangement, so it is preserved rather than sorted.
+function libraryIdList(list, pattern, limit, known) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (out.length >= limit) break;
+    const id = libraryId(raw, pattern);
+    if (!id || seen.has(id)) continue;
+    if (known && !known.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+// progress: { episodeId: record }. Exactly as parseState demands, a record whose
+// own episodeId disagrees with the key it is filed under is discarded rather than
+// silently renamed, so no entry can end up describing a different episode. An
+// episode that fell out of the cached list keeps its place here: losing where
+// somebody stopped listening is worse than one id a destination cannot resolve.
+function libraryProgress(map) {
+  const out = {};
+  if (!map) return out;
+  for (const key of Object.keys(map)) {
+    if (Object.keys(out).length >= VISITOR_LIBRARY_PROGRESS_MAX) break;
+    if (!VISITOR_EPISODE_ID_REGEX.test(key)) continue;
+    const rec = libraryRecord(map[key], LIB_PROGRESS, ['episodeId']);
+    if (!rec || rec.episodeId !== key) continue;
+    out[key] = rec;
+  }
+  return out;
+}
+
+function librarySaved(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (out.length >= VISITOR_LIBRARY_SAVED_MAX) break;
+    // audioUrl is part of what makes a snapshot a snapshot: the store refuses one
+    // without it, so carrying it across would deliver nothing.
+    const rec = libraryRecord(raw, LIB_SNAPSHOT, ['id', 'audioUrl']);
+    if (!rec || seen.has(rec.id)) continue;
+    seen.add(rec.id);
+    out.push(rec);
+  }
+  return out;
+}
+
+function libraryPrefs(input) {
+  const out = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  const rate = Number(input.rate);
+  if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2) out.rate = Math.round(rate * 100) / 100;
+  const volume = Number(input.volume);
+  if (Number.isFinite(volume) && volume >= 0 && volume <= 1) {
+    out.volume = Math.round(volume * 100) / 100;
+  }
+  return out;
+}
+
+function libraryBytes(payload) {
+  return new TextEncoder().encode(JSON.stringify(payload)).length;
+}
+
+/* Whether this database has the library table yet. The answer is cached per
+ * isolate because it is asked on every visitor request and only ever changes when
+ * the owner applies a migration; a false answer is re-checked on a delay so a warm
+ * isolate picks the table up without waiting to be recycled.
+ *
+ * This exists so the Worker and the schema can be released in either order. A
+ * missing table degrades the feature to what it was yesterday — an identity
+ * transfer with no shelf attached — and never turns into a failed transfer. */
+let visitorLibraryTable = { ready: false, probedAt: 0 };
+async function visitorLibraryAvailable(env) {
+  const now = signalNowSec();
+  if (visitorLibraryTable.ready) return true;
+  if (visitorLibraryTable.probedAt && now - visitorLibraryTable.probedAt < 600) return false;
+  visitorLibraryTable.probedAt = now;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'signal_visitor_library' LIMIT 1"
+    ).first();
+    visitorLibraryTable.ready = !!(row && row.name);
+  } catch (e) {
+    visitorLibraryTable.ready = false;
+  }
+  return visitorLibraryTable.ready;
+}
+
+// Exposed for the offline harness: a test must be able to prove the gate is a
+// real probe and not a constant, including on a database without the table.
+function visitorLibraryProbeState() {
+  return { ready: visitorLibraryTable.ready, probedAt: visitorLibraryTable.probedAt };
+}
+
+function visitorLibraryResetProbe() {
+  visitorLibraryTable = { ready: false, probedAt: 0 };
+}
+
+/* A library is a preference, not a corpus. The caps above are generous for a real
+ * shelf; this ladder exists because a payload that outgrows the ticket must still
+ * deliver the subscriptions it was built for, so the sections a destination can
+ * rebuild from the publisher go first and the show list is only cut at the very
+ * end. An empty library is not an error: it has to look exactly like a transfer
+ * from before shelves travelled. */
+function normalizeVisitorLibrary(input) {
+  if (input === undefined || input === null) return { value: null };
+  if (typeof input !== 'object' || Array.isArray(input)) return { error: 'library_invalid' };
+  if (input.schemaVersion !== 1) return { error: 'library_version_unsupported' };
+
+  const shows = libraryShows(libraryObjectMap(input.shows));
+  const showIds = Object.keys(shows);
+  const episodes = libraryEpisodes(libraryObjectMap(input.episodes), showIds);
+  const episodeIds = new Set();
+  for (const key of Object.keys(episodes)) {
+    for (const rec of episodes[key]) episodeIds.add(rec.id);
+  }
+  const opened = libraryOpened(libraryObjectMap(input.opened), showIds);
+  const prefs = libraryPrefs(input.preferences);
+  const base = {
+    schemaVersion: 1,
+    subscriptions: libraryIdList(input.subscriptions, VISITOR_SHOW_ID_REGEX,
+      VISITOR_LIBRARY_SHOWS_MAX, new Set(showIds)),
+    shows: shows,
+    episodes: episodes,
+    opened: opened,
+    queue: libraryIdList(input.queue, VISITOR_EPISODE_ID_REGEX, VISITOR_LIBRARY_QUEUE_MAX, episodeIds),
+    progress: libraryProgress(libraryObjectMap(input.progress)),
+    saved: librarySaved(input.saved),
+    preferences: prefs
+  };
+  if (!showIds.length && !base.subscriptions.length && !Object.keys(episodes).length &&
+      !Object.keys(opened).length && !base.queue.length && !Object.keys(base.progress).length &&
+      !base.saved.length && !Object.keys(prefs).length) {
+    return { value: null, empty: true };
+  }
+  for (const candidate of visitorLibraryLadder(base, episodeIds)) {
+    if (libraryBytes(candidate) <= VISITOR_LIBRARY_MAX_BYTES) return { value: candidate };
+  }
+  return { error: 'library_too_large' };
+}
+
+function visitorLibraryLadder(base, episodeIds) {
+  const out = [base, trimVisitorLibrary(base, 1, 0, episodeIds), trimVisitorLibrary(base, 2, 0, episodeIds)];
+  let keep = Math.ceil(Object.keys(base.shows).length / 2);
+  while (keep >= 1 && out.length < 12) {
+    out.push(trimVisitorLibrary(base, 3, keep, episodeIds));
+    if (keep === 1) break;
+    keep = Math.ceil(keep / 2);
+  }
+  return out;
+}
+
+function stripDescription(rec) {
+  const copy = Object.assign({}, rec);
+  delete copy.description;
+  return copy;
+}
+
+// level 1 = as given but without episode synopses; level 2 = also no cached
+// episode list, since a destination fetches each feed on its own; level 3 = also
+// no saved episodes, queue or playback position, and only the first `keep` shows.
+// Everything a destination would have to re-derive from a publisher is given up
+// before anything it cannot.
+function trimVisitorLibrary(payload, level, keep, episodeIds) {
+  const all = Object.keys(payload.shows);
+  const showIds = level >= 3 ? all.slice(0, Math.max(1, keep || 1)) : all;
+  const keeps = new Set(showIds);
+  const shows = {};
+  for (const id of showIds) shows[id] = payload.shows[id];
+
+  const episodes = {};
+  if (level < 2) {
+    for (const id of showIds) {
+      const list = payload.episodes[id];
+      if (!Array.isArray(list) || !list.length) continue;
+      episodes[id] = level === 1 ? list.map(stripDescription) : list.slice();
+    }
+  }
+  const opened = {};
+  for (const id of showIds) if (payload.opened[id] !== undefined) opened[id] = payload.opened[id];
+  const saved = level >= 3 ? [] : (level === 1 ? payload.saved.map(stripDescription) : payload.saved.slice());
+  const relevant = level >= 3 ? null : episodeIds;
+  const progress = {};
+  if (relevant) {
+    for (const id of Object.keys(payload.progress)) {
+      if (!relevant.has(id)) continue;
+      progress[id] = payload.progress[id];
+    }
+  }
+  return {
+    schemaVersion: 1,
+    subscriptions: payload.subscriptions.filter(function (id) { return keeps.has(id); }),
+    shows: shows,
+    episodes: episodes,
+    opened: opened,
+    queue: level >= 3 ? [] : payload.queue.filter(function (id) { return relevant.has(id); }),
+    progress: progress,
+    saved: saved,
+    preferences: payload.preferences
+  };
+}
+
 // A bearer credential deserves more entropy than an identifier: randomId()'s 16
 // bytes name a row, they do not authorise one.
 function randomVisitorToken() {
@@ -2443,7 +2842,8 @@ function randomVisitorToken() {
  * exports are not reachable over the network, and the tests have to be able to prove
  * that the stored key is the hash of the token a client was handed rather than the
  * token itself. */
-export { randomVisitorToken, visitorTokenHash, visitorCodeHash };
+export { randomVisitorToken, visitorTokenHash, visitorCodeHash, normalizeVisitorLibrary,
+  visitorLibraryResetProbe, visitorLibraryProbeState };
 
 function visitorTokenHash(token, salt) {
   return hashIp(token, salt, VISITOR_HASH_SCOPE);
@@ -2520,13 +2920,13 @@ function visitorTouchStatement(env, visitor, now) {
  * A live unspent ticket is the one thing a sweep must never take: it is the only way
  * back to an identity whose devices all went idle, so the identity, its dismissal
  * history and the ticket are kept together until the ticket itself ages out. */
-function visitorRetentionStatements(env, now) {
+async function visitorRetentionStatements(env, now) {
   const orphan = 'SELECT v.identity_id FROM signal_visitors v WHERE NOT EXISTS ' +
     '(SELECT 1 FROM signal_visitor_credentials c WHERE c.identity_id = v.identity_id)';
   // Identities a still-scannable ticket could bring back to life.
   const reclaimable = 'SELECT identity_id FROM signal_visitor_transfers ' +
     'WHERE used_at IS NULL AND expires_at > ?';
-  return [
+  const statements = [
     env.DB.prepare('DELETE FROM signal_visitor_transfers WHERE expires_at < ?').bind(now - VISITOR_TRANSFER_RETIRE_SEC),
     env.DB.prepare('DELETE FROM signal_visitor_dismissals WHERE dismissed_at < ?').bind(now - VISITOR_DISMISSAL_RETENTION_SEC),
     env.DB.prepare('DELETE FROM signal_visitor_credentials WHERE last_seen_at < ?').bind(now - VISITOR_CREDENTIAL_IDLE_SEC),
@@ -2540,6 +2940,13 @@ function visitorRetentionStatements(env, now) {
       'identity_id NOT IN (' + reclaimable + ')')
       .bind(now - VISITOR_CREDENTIAL_IDLE_SEC, now)
   ];
+  /* Nobody else ever deletes a library snapshot, so this is the only thing that
+   * bounds the table: a transfer that was abandoned mid-way leaves a row, and the
+   * next visitor request of any kind sweeps it once its own expiry has passed. */
+  if (await visitorLibraryAvailable(env)) {
+    statements.push(env.DB.prepare('DELETE FROM signal_visitor_library WHERE expires_at < ?').bind(now));
+  }
+  return statements;
 }
 
 async function visitorDismissalState(env, identityId) {
@@ -2571,7 +2978,7 @@ async function visitorIssue(request, env, cors, now) {
     // dismissals come back and nothing new is created, so a client that calls this
     // on every load cannot inflate the identity table.
     const touch = visitorTouchStatement(env, existing, now);
-    await env.DB.batch(visitorRetentionStatements(env, now).concat(touch ? [touch] : []));
+    await env.DB.batch((await visitorRetentionStatements(env, now)).concat(touch ? [touch] : []));
     const state = await visitorDismissalState(env, existing.identityId);
     return signalsJson({
       ok: true, renewed: true, identity_id: existing.identityId,
@@ -2583,7 +2990,7 @@ async function visitorIssue(request, env, cors, now) {
   const credentialHash = await visitorTokenHash(token, salt);
   const issuerHash = await hashIp(clientIp(request), salt, VISITOR_ISSUER_SCOPE);
   const identityId = randomId();
-  const retention = visitorRetentionStatements(env, now);
+  const retention = await visitorRetentionStatements(env, now);
   // The cap is inside the INSERT rather than in a check before it: two devices
   // behind one network arriving in the same second must not both pass a counted
   // test and mint past the limit together.
@@ -2614,10 +3021,15 @@ async function visitorExport(request, env, cors, now) {
   const guard = await visitorRequire(request, env, cors, now);
   if (guard.response) return guard.response;
   const visitor = guard.visitor;
+  /* The body is optional on purpose. A client that knows nothing about podcasts
+   * posts {} and gets exactly the ticket it always got, which is what lets the
+   * Worker and the frontend ship in either order. */
+  const library = await readVisitorLibraryBody(request);
+  if (library.error) return signalsJson({ ok: false, error: library.error }, library.status, cors);
   const code = randomId();
   const codeHash = await visitorCodeHash(code, resolveSalt(env));
   const expiresAt = now + VISITOR_TRANSFER_TTL_SEC;
-  const retention = visitorRetentionStatements(env, now);
+  const retention = await visitorRetentionStatements(env, now);
   // Only the hourly budget can refuse here. Live-ticket staleness is handled by
   // supersede, not refusal, so a second export is always an intentional replacement.
   const mint = env.DB.prepare(
@@ -2639,7 +3051,79 @@ async function visitorExport(request, env, cors, now) {
   if (!changesOf(out[retention.length])) {
     return signalsJson({ ok: false, error: 'transfer_limit', retry_after: VISITOR_ISSUE_WINDOW_SEC }, 429, cors);
   }
-  return signalsJson({ ok: true, transfer_code: code, expires_at: expiresAt, server_time: now }, 201, cors);
+  // The snapshot is attached only once the ticket provably exists, so a refused
+  // mint never leaves a payload nobody can redeem.
+  const podcast = await attachVisitorLibrary(env, visitor.identityId, library.value, now,
+    expiresAt, library.reason);
+  return signalsJson({
+    ok: true, transfer_code: code, expires_at: expiresAt, server_time: now, podcast: podcast
+  }, 201, cors);
+}
+
+/* The library as the exporting device sent it, or null for "no snapshot with this
+ * request". A blank body and a body that merely carries {} mean the same thing:
+ * an older client, whose transfer must go through untouched. */
+async function readVisitorLibraryBody(request) {
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (declared > VISITOR_LIBRARY_BODY_MAX_BYTES) return { error: 'payload_too_large', status: 413 };
+  let raw;
+  try {
+    raw = await request.text();
+  } catch (e) {
+    return { error: 'invalid_json', status: 400 };
+  }
+  if (!raw || !raw.trim()) return { value: null, reason: 'not_sent' };
+  if (new TextEncoder().encode(raw).length > VISITOR_LIBRARY_BODY_MAX_BYTES) {
+    return { error: 'payload_too_large', status: 413 };
+  }
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch (e) {
+    return { error: 'invalid_json', status: 400 };
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { value: null, reason: 'not_sent' };
+  if (body.podcast_library === undefined || body.podcast_library === null) {
+    /* Three different answers hide in an absent payload, and only two of them are
+       permission to clear. "This device has no shelf" and "this device is older than
+       shelves" both retire the stored snapshot; "this device could not read its own
+       shelf just now" says nothing about the shelf, so it must not destroy the one the
+       owner filed a moment ago. */
+    return { value: null, reason: body.library_state === 'unavailable' ? 'unavailable' : 'not_sent' };
+  }
+  const normalized = normalizeVisitorLibrary(body.podcast_library);
+  if (normalized.error) return { error: normalized.error, status: 400 };
+  return { value: normalized.value, reason: normalized.empty ? 'empty' : 'sent' };
+}
+
+/* One row per identity, describing the newest ticket. That single rule is what
+ * makes a stale snapshot impossible: exporting again with no library clears what
+ * a previous export attached, so a QR can never carry a shelf its owner stopped
+ * subscribing to. Addressed by identity rather than by the code, because the code
+ * is spent the moment the payload becomes readable. The one exception is a device
+ * that reports its own shelf as unreadable: an absence of evidence is not evidence
+ * of absence, and a slow script load must not cost somebody their snapshot. */
+async function attachVisitorLibrary(env, identityId, payload, now, expiresAt, reason) {
+  if (!await visitorLibraryAvailable(env)) return { attached: false, unsupported: true };
+  if (!payload) {
+    if (reason === 'unavailable') return { attached: false, reason: 'unavailable' };
+    const cleared = await env.DB.prepare(
+      'DELETE FROM signal_visitor_library WHERE identity_id = ?').bind(identityId).run();
+    return { attached: false, reason: reason || 'not_sent', cleared: changesOf(cleared) > 0 };
+  }
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json).length;
+  if (bytes > VISITOR_LIBRARY_MAX_BYTES) return { attached: false, reason: 'too_large' };
+  const shows = Object.keys(payload.shows).length || payload.subscriptions.length;
+  let episodes = 0;
+  for (const key of Object.keys(payload.episodes)) episodes += payload.episodes[key].length;
+  await env.DB.prepare(
+    'INSERT INTO signal_visitor_library (identity_id, payload, bytes, shows, created_at, expires_at, delivered_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(identity_id) DO UPDATE SET payload = excluded.payload, ' +
+    'bytes = excluded.bytes, shows = excluded.shows, created_at = excluded.created_at, ' +
+    'expires_at = excluded.expires_at, delivered_at = NULL'
+  ).bind(identityId, json, bytes, shows, now, expiresAt).run();
+  return { attached: true, shows: shows, episodes: episodes, bytes: bytes };
 }
 
 /* Import spends a ticket and moves the identity it names onto the device making the
@@ -2696,7 +3180,7 @@ async function visitorImport(request, env, cors, now) {
     : env.DB.prepare('INSERT INTO signal_visitor_credentials (credential_hash, identity_id, issuer_hash, created_at, last_seen_at) ' +
         'SELECT ?, ' + carriedIdentity + ', ?, ?, ? WHERE ' + spent)
         .bind(credentialHash, codeHash, issuerHash, now, now, codeHash);
-  const retention = visitorRetentionStatements(env, now);
+  const retention = await visitorRetentionStatements(env, now);
   // Transaction one consumes the ticket and nothing else. Whatever it changes, it
   // changes for this request alone: the UPDATE only matches while used_at is still
   // NULL, so two devices presenting the same code cannot both get past this point.
@@ -2737,11 +3221,75 @@ async function visitorImport(request, env, cors, now) {
     return signalsJson({ ok: false, error: 'identity_unavailable' }, 503, cors);
   }
   const state = await visitorDismissalState(env, carried.identity_id);
-  return signalsJson({
+  /* The snapshot travels with the identity it belongs to, in the same response that
+   * hands the device its new credential: no extra scan, no extra prompt, and no way
+   * for a payload to be read by a device that did not just spend the ticket. */
+  const podcastLibrary = await deliverVisitorLibrary(env, carried.identity_id, now);
+  const body = {
     ok: true, identity_id: carried.identity_id, visitor_token: token,
     dismissed_count: state.dismissed_count, dismissal_version: state.dismissal_version,
     server_time: now
-  }, 200, cors);
+  };
+  if (podcastLibrary) {
+    body.podcast_library = podcastLibrary;
+    body.podcast = { shows: Object.keys(podcastLibrary.shows || {}).length };
+  }
+  return signalsJson(body, 200, cors);
+}
+
+/* Read the pending snapshot for an identity and note that a device has now had it.
+ * The first read re-arms the row's expiry to the retry window; a later read leaves
+ * it alone, so a device that keeps failing to write cannot stretch how long its
+ * metadata sits in the cloud. */
+async function deliverVisitorLibrary(env, identityId, now) {
+  if (!await visitorLibraryAvailable(env)) return null;
+  const row = await env.DB.prepare(
+    'SELECT payload, shows, delivered_at FROM signal_visitor_library WHERE identity_id = ? AND expires_at > ?'
+  ).bind(identityId, now).first();
+  if (!row || typeof row.payload !== 'string') return null;
+  if (row.delivered_at === null || row.delivered_at === undefined) {
+    /* The guard belongs in the statement, not in the test above it: two devices reading
+       the same shelf in the same second both see a null, and a re-arm counted twice would
+       stretch the lifetime this table is supposed to bound. With the predicate in the SQL
+       the second one changes nothing, whichever order the two reads land in. */
+    await env.DB.prepare('UPDATE signal_visitor_library SET delivered_at = ?, expires_at = ? ' +
+      'WHERE identity_id = ? AND delivered_at IS NULL')
+      .bind(now, now + VISITOR_LIBRARY_GRACE_SEC, identityId).run();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(row.payload);
+  } catch (e) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1) return null;
+  return parsed;
+}
+
+/* The retry channel for a destination that received the snapshot but could not
+ * write it — storage full, a tab closed mid-import. It is addressed by the
+ * caller's own credential and never by a transfer code, because the code has
+ * already been spent by then. A confirmation deletes the row, which is the only
+ * thing that satisfies "delete after successful restoration". */
+async function visitorLibrary(request, env, cors, now) {
+  const guard = await visitorRequire(request, env, cors, now);
+  if (guard.response) return guard.response;
+  const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+  if (!parsed.ok) return signalsJson({ ok: false, error: parsed.error }, parsed.status, cors);
+  const value = (parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) ? parsed.value : {};
+  const action = typeof value.action === 'string' ? value.action.trim().toLowerCase() : 'read';
+  if (action !== 'read' && action !== 'ack') return signalsJson({ ok: false, error: 'invalid_action' }, 400, cors);
+  const identityId = guard.visitor.identityId;
+  if (!await visitorLibraryAvailable(env)) {
+    return signalsJson({ ok: true, action: action, podcast_library: null, unsupported: true, server_time: now }, 200, cors);
+  }
+  if (action === 'ack') {
+    const out = await env.DB.prepare(
+      'DELETE FROM signal_visitor_library WHERE identity_id = ?').bind(identityId).run();
+    return signalsJson({ ok: true, action: 'ack', cleared: changesOf(out) > 0, server_time: now }, 200, cors);
+  }
+  const library = await deliverVisitorLibrary(env, identityId, now);
+  return signalsJson({ ok: true, action: 'read', podcast_library: library, server_time: now }, 200, cors);
 }
 
 async function visitorDismiss(request, env, cors, now) {
@@ -2757,7 +3305,7 @@ async function visitorDismiss(request, env, cors, now) {
   // inherits the same rule and a hand-written admin message stays outside it without
   // anybody remembering to exclude it here.
   const authors = Object.keys(SIGNAL_AUTO_SOURCES).map(source => SIGNAL_AUTO_PREFIX + source);
-  const retention = visitorRetentionStatements(env, now);
+  const retention = await visitorRetentionStatements(env, now);
   // Eligibility, not existence: the same predicate that decides what a visitor can be
   // served decides what they can dismiss. A withdrawn, retired, unpublished or
   // not-yet-due message is nothing anybody clicked, so it accumulates no record and
@@ -2804,18 +3352,19 @@ async function signalsPublic(request, url, env, cors) {
   const now = signalNowSec();
   try {
     if (request.method === 'POST') {
-      // Only these four exist, and none of them is reachable without either a
+      // Only these five exist, and none of them is reachable without either a
       // credential or a ticket: there is no unauthenticated dismissal write.
       if (path === '/signals/visitor') return await visitorIssue(request, env, cors, now);
       if (path === '/signals/visitor/export') return await visitorExport(request, env, cors, now);
       if (path === '/signals/visitor/import') return await visitorImport(request, env, cors, now);
       if (path === '/signals/visitor/dismiss') return await visitorDismiss(request, env, cors, now);
+      if (path === '/signals/visitor/library') return await visitorLibrary(request, env, cors, now);
       /* Every other POST target is either a read-only resource or nothing. A
        * resource that exists answers 405 exactly as it did before any write route
        * existed here, which is the contract a client could already have been built
        * on; an unknown path stays 404 rather than pretending to be a resource that
        * merely dislikes the verb. PUT/DELETE/PATCH never reach this branch, so the
-       * four routes above remain the whole of the public write surface. */
+       * routes above remain the whole of the public write surface. */
       if (path === '/signals' || path === '/signals/version' || path === '/signals/messages' ||
           path.indexOf('/signals/messages/') === 0 || path === '/signals/profile' ||
           path === '/signals/state') {

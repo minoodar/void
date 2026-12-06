@@ -52,6 +52,52 @@ request logs, CDNs or `Referer`. The permanent visitor token is never in a URL, 
 or a public response — only the ticket is. A page that already holds an identity is
 asked before it rebinds, and the ticket is left unspent if the visitor declines.
 
+## Podcast shelf on an identity transfer (Signals Phase 1, library addendum)
+
+`worker/letters/migrations/2026-12-06-visitor-podcast-library.sql` is additive: it
+creates `signal_visitor_library` and one expiry index, touches no existing table,
+column, index or trigger, and adds no change-counter trigger — one visitor carrying
+their own shows must never move `signal_state.version` and refetch everyone else's
+sky. The row is `ON DELETE CASCADE` from `signal_visitors`, so deleting an identity
+deletes its shelf. It is represented in `schema.sql`, so a fresh database (Path A)
+needs only `schema.sql`; a legacy database (Path B) replays this file last.
+
+**Publish Pages last.** Nothing breaks in the other orders — the Worker probes
+`sqlite_master` for the table (cached ten minutes) and mints the transfer exactly as
+before when it is missing, and a Worker from before the feature simply ignores the
+extra request field — but a frontend that runs ahead of the backend would be
+showing visitors a code that cannot carry anything. So the order is: **migration →
+Worker deploy → Pages**. The frontend never claims a shelf is riding along until
+the Worker's own answer says `attached: true`, and the identity panel says the same,
+so a half-released backend degrades to yesterday's transfer rather than to a wrong
+promise.
+
+The shelf rides the **existing** ticket: no new secret, no new endpoint on the public
+host, and no extra request from the visitor's point of view. An export carries one of
+three answers about the shelf — the snapshot, nothing (older client, or a device that
+knows it has no shows: both retire the stored snapshot), or `library_state:
+"unavailable"` for a device that could not read its own library, which leaves that
+snapshot alone. The payload is the snapshot `podcast-store.js` already keeps — show
+titles, feed and cover URLs, cached
+episode descriptions, ordering, queue, progress, saved episodes, speed and volume. It
+is metadata only: a field whitelist whose URL slots accept absolute `http(s)` links
+with no credentials, so a `data:` document (how audio smuggles itself into JSON) is
+refused; the client stops at 49152 bytes and the Worker caps at 65536.
+
+Lifetime is short by construction: the snapshot inherits the ticket's five minutes,
+is re-armed once when a device actually receives it (so a restore that failed on a
+full disk can be retried), and is deleted outright by that device's ack once the
+write is confirmed. Nothing outlives a transfer that finished.
+
+Frontend assets for this release share the cache key `?v=20261206c`:
+`void-signals-api.js`, `void-podcast-transfer.js`, `void-signals-public.js`,
+`void-identity.js`, `void-domains.js`, and `podcast-store.js` — the last is named in
+two places (`index.html`'s script list is not one of them; it is the bundle array in
+`void-domains.js` and `STORE_SRC` in `void-podcast-transfer.js`) and **must stay
+identical in both**, because `podcast-store.js` has no UMD self-guard: a second,
+stale cache URL would re-load an older copy over the global and drop `applyPayload`.
+`tests/podcast-transfer.test.mjs` fails if those two keys diverge.
+
 ## Support-panel regression guard
 
 The three-option Support panel must remain intact in every production release:

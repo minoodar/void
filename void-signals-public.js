@@ -265,6 +265,99 @@
 
   /* The import is the whole of what a scanned code does. It is deliberately not
      automatic on a plain page load: nothing moves an identity without a code. */
+  /* ---------------- the shelf on the device that spent the code ----------------
+
+     The shows arrive inside the same response that hands this device its identity, so
+     there is nothing to ask and no second step to take. What is decided here is only what
+     to do when the write does not take: the payload is held for this tab and the cloud
+     copy is left alone, so the next load of this page finishes what the scan started. */
+
+  function shelfModule() {
+    var t = global.VoidPodcastTransfer;
+    return t && typeof t.restore === 'function' ? t : null;
+  }
+
+  function holdShelf(t, payload) {
+    if (!t || typeof t.setPending !== 'function') return;
+    try { t.setPending(payload); } catch (e) { /* a tab that cannot hold it retries from the cloud */ }
+  }
+
+  function releaseShelf(t) {
+    if (!t || typeof t.clearPending !== 'function') return;
+    try { t.clearPending(); } catch (e) { /* nothing to clean up */ }
+  }
+
+  function heldShelf(t) {
+    if (!t || typeof t.pending !== 'function') return null;
+    try { return t.pending(); } catch (e) { return null; }
+  }
+
+  /* Confirmation is what deletes the cloud copy, so it is sent only for a shelf this
+     device can prove it wrote. It is never waited for: the identity is already here and
+     the shows are already on this disk, and a request with no timeout anywhere in the
+     transport must not decide whether a visitor is told their scan worked — that is
+     exactly how record 19.8.3 lost a "Linked" message over a link that had succeeded. An
+     ack that does not land leaves the row and keeps the payload held, so the next load
+     confirms it or finishes the write it was meant to prove. */
+  function ackShelf(t, payload) {
+    var client = apiClient();
+    if (!client || !client.visitor || typeof client.visitor.library !== 'function') return;
+    client.visitor.library('ack').then(function (r) {
+      if (r && r.ok === true) { releaseShelf(t); return; }
+      holdShelf(t, payload);
+    }, function (e) {
+      noteError(e && e.message ? e.message : e);
+      holdShelf(t, payload);
+    });
+  }
+
+  function writeShelf(t, payload) {
+    return Promise.resolve(t.restore(payload)).then(function (out) {
+      if (!out || out.ok !== true) {
+        holdShelf(t, payload);
+        return { ok: false, error: (out && out.error) || 'write_failed' };
+      }
+      ackShelf(t, payload);
+      return { ok: true, added: (out && out.added) || null };
+    }, function () {
+      holdShelf(t, payload);
+      return { ok: false, error: 'write_failed' };
+    });
+  }
+
+  function applyIncomingLibrary(r) {
+    var t = shelfModule();
+    var payload = r && r.ok && r.data ? r.data.podcast_library : null;
+    if (!t) return Promise.resolve(r);
+    if (!payload) {
+      /* No shelf in the answer means the exporting device had nothing to send, or the
+         Worker had no table for it. Either way an older transfer just happened. */
+      if (r && r.ok) r.library = null;
+      return Promise.resolve(r);
+    }
+    return writeShelf(t, payload).then(function (out) {
+      if (r) r.library = out;
+      return r;
+    });
+  }
+
+  /* A scan whose write failed is not a failed transfer: the identity is already here and
+     the shelf is waiting in this tab. Called on boot, when a token exists but nothing else
+     about the transfer does. */
+  function retryPendingShelf() {
+    var t = shelfModule(), client = apiClient(), payload;
+    if (!t || !visitorToken()) return Promise.resolve(null);
+    payload = heldShelf(t);
+    if (!payload) return Promise.resolve(null);
+    if (!client || !client.visitor || typeof client.visitor.library !== 'function') return writeShelf(t, payload);
+    /* Read from the cloud first: its copy is the one the exporting device actually sent,
+       and a locally held payload may be the older of the two. A network that says nothing
+       falls back to what this tab is already holding. */
+    return client.visitor.library('read').then(function (r) {
+      return writeShelf(t, (r && r.ok && r.data && r.data.podcast_library) || payload);
+    }, function () { return writeShelf(t, payload); });
+  }
+
   function importVisitor(code, refresh) {
     var client = apiClient();
     code = String(code || '').trim().toLowerCase();
@@ -292,9 +385,9 @@
          in the transport, and one Production accept lost the "Linked" message that way
          while the link itself had succeeded (record 19.8.3). Nothing downstream reads
          this promise, so its only effect is on when the visitor is told. */
-      if (refresh === false) return r;
+      if (refresh === false) return applyIncomingLibrary(r);
       loadFeed(true);
-      return r;
+      return applyIncomingLibrary(r);
     }, function (e) {
       noteError(e && e.message ? e.message : e);
       return { ok: false, code: 'network' };
@@ -324,7 +417,7 @@
     return new Promise(function (resolve) {
       showNotice(function () {
         return buildNotice('vs-import--ask', 'This device already has its own Void', [
-          'Scanning connects it to the other device instead. The messages you closed there stay closed here, and the list this device had been building stops being used.',
+          'Scanning connects it to the other device instead. The messages you closed there stay closed here, and the list this device had been building stops being used. The shows on that device are added to the ones this device already has; no audio moves.',
           'Nothing on the other device changes, and no other visitor sees anything.'
         ], false, [
           { label: 'Keep this device', value: false },
@@ -425,6 +518,30 @@
      sentence, on purpose: a code that is unknown, already spent or expired must not
      report which of those it is, or exporting becomes a way to ask whether somebody
      else has scanned it yet. */
+  /* What happened to the shows, said in the dialog that already exists. No new surface and
+     no question: a transfer that carried nothing says nothing, and a write this device
+     could not finish says so instead of claiming a library that is not there. */
+  function shelfLine(r) {
+    var lib = r && r.library, add, shows, episodes, saved, resumed, parts;
+    if (!lib) return '';
+    if (lib.ok !== true) {
+      return 'The messages moved. The shows could not be written on this device yet, so Void holds ' +
+        'them and tries again the next time this page opens. Nothing on the other device changed.';
+    }
+    add = lib.added || {};
+    shows = num(add.shows, 0);
+    episodes = num(add.episodes, 0);
+    saved = num(add.saved, 0);
+    resumed = num(add.resumed, 0);
+    parts = [];
+    if (shows) parts.push(shows + (shows === 1 ? ' show' : ' shows'));
+    if (episodes) parts.push(episodes + (episodes === 1 ? ' episode' : ' episodes') + ' listed');
+    if (saved) parts.push(saved + ' saved');
+    if (resumed) parts.push(resumed + ' left open');
+    if (!parts.length) return 'The shows from the other device were already on this one.';
+    return 'Your podcasts came with it: ' + parts.join(', ') + '.';
+  }
+
   function showTransferResult(r, wasIdentityId) {
     var data, count, heading, lines;
     r = r || {};
@@ -441,6 +558,7 @@
               ? 'The ' + count + ' messages you had already closed stay closed here too.'
               : 'Nothing had been closed on the other device yet, so there was nothing to carry over.'
       ];
+      if (shelfLine(r)) lines.push(shelfLine(r));
       lines.push('This device now keeps its own anonymous record. No account, no name and no location is involved.');
     } else if (r.code === 'invalid_transfer') {
       heading = 'That code did not work';
@@ -604,7 +722,7 @@
     return Math.floor(s / 60) + ':' + (r < 10 ? '0' + r : String(r));
   }
 
-  function buildTransfer(code, expiresAt, serverTime, remainingSec) {
+  function buildTransfer(code, expiresAt, serverTime, remainingSec, offer) {
     var dlg = el('dialog', 'vs-transfer');
     var head = el('div', 'vs-transfer__head');
     var title = el('h2', 'vs-transfer__title');
@@ -619,6 +737,8 @@
     var again = el('button', 'vs-transfer__again');
     var address = transferUrl(code);
     var payload = address || code;
+    var shelfShows = offer && offer.podcast ? num(offer.podcast.shows, 0) : 0;
+    var shelfSig = offer ? String(offer.signature || '') : '';
     /* Lifetime comes from the server's own pair, never from this device's clock: a
        handset whose clock is ten minutes off must still see the true five minutes.
        Re-showing an already-open code starts from what is left of it, not from a
@@ -635,7 +755,15 @@
     note.textContent = 'Scan this with the other device and it opens Void there and finishes the link on its own. ' +
       'The code works once and stops working in five minutes; making another one cancels it immediately. ' +
       'Copy the address below if you cannot scan it. Closing this window does not cancel the code. ' +
-      'Nothing about you is shared except which messages you have already closed.';
+      /* What a scan carries is stated here rather than left implied, because the shows
+         now ride along without asking: an unannounced copy of someone's listening life
+         in the cloud for five minutes is not something this page gets to mention only
+         after the fact. */
+      (shelfShows > 0
+        ? 'Nothing about you is shared except which messages you have already closed, and the ' +
+          shelfShows + ' show' + (shelfShows === 1 ? '' : 's') + ' on your podcast shelf — titles, feeds ' +
+          'and where you left off. No episode audio and no file from this device is part of it.'
+        : 'Nothing about you is shared except which messages you have already closed.');
     warn.textContent = TRANSFER_WARNING;
     text.textContent = payload;
     text.setAttribute('spellcheck', 'false');
@@ -713,7 +841,12 @@
     };
     state.lastTransfer = {
       code: code, expires_at: expiresAt || null, server_time: serverTime || null,
-      ttl: ttl, openedAt: openedAt
+      ttl: ttl, openedAt: openedAt,
+      /* What that ticket carries, so the next ask can tell whether the shelf on screen is
+         still the shelf on the device. The payload itself is not kept: the fingerprint is
+         enough to answer a question about sameness. */
+      podcast: offer && offer.podcast ? offer.podcast : null,
+      signature: shelfSig
     };
     if (ttl !== null) {
       count.textContent = 'Expires in ' + clockText(ttl);
@@ -733,13 +866,13 @@
     return true;
   }
 
-  function showTransfer(code, expiresAt, serverTime, remainingSec) {
+  function showTransfer(code, expiresAt, serverTime, remainingSec, offer) {
     var host, dlg;
     closeTransfer();
     if (!code) return false;
     ensureMount();
     host = (state.host && state.host.parentNode) || doc.body;
-    dlg = buildTransfer(code, expiresAt, serverTime, remainingSec);
+    dlg = buildTransfer(code, expiresAt, serverTime, remainingSec, offer);
     host.appendChild(dlg);
     if (typeof dlg.showModal === 'function') {
       try { dlg.showModal(); } catch (e) { dlg.setAttribute('open', ''); }
@@ -756,8 +889,67 @@
   /* `fresh` is the "make another one" action: it must never fall back to the code
      already on screen, because the visitor asked to replace it. Everything else
      reuses what is still alive instead of churning tickets against the hourly cap. */
+  /* Under this much life left, a code already on screen is worth less than a new one:
+     the scanning device has seconds to finish, and a shelf that changed in that window
+     could not ride on the old ticket anyway. */
+  var REUSE_MIN_SEC = 240;
+
+  /* The shelf this device would send, or null for "nothing to carry". A page whose transfer
+     module never arrived is the same as a reader that threw: it cannot look, which is not the
+     same as having looked and found nothing. Only an answer that actually saw an empty library
+     is allowed to retire the snapshot the owner filed a moment ago. */
+  function shelfOffer() {
+    var t = global.VoidPodcastTransfer;
+    if (!t || typeof t.collect !== 'function') return Promise.resolve({ payload: null, reason: 'unavailable', shows: 0 });
+    function unreadable() { return { payload: null, reason: 'unavailable', shows: 0 }; }
+    try {
+      return Promise.resolve(t.collect()).then(function (info) {
+        if (info && info.ok === true && info.payload) return info;
+        /* Could not look is not the same as looked and found nothing. Saying which one
+           this was is what stops a bundle that loaded slowly from retiring the snapshot
+           this owner filed minutes ago, while a genuinely empty shelf still clears. */
+        if (info && info.ok === false && (info.reason === 'unavailable' || info.reason === 'unreadable')) {
+          return unreadable();
+        }
+        return null;
+      }, unreadable);
+    } catch (e) { return Promise.resolve(unreadable()); }
+  }
+
+  function mintTransfer(client, fresh, shelf) {
+    var payload = shelf && shelf.payload ? shelf.payload : null;
+    var unreadable = !payload && !!(shelf && shelf.reason === 'unavailable');
+    var offer = {
+      /* Nothing is claimed until the Worker has answered, because an older deployment
+         ignores the field it is not built to read: it mints a real ticket while carrying
+         no shelf, and this page must not describe shows that never left the device. */
+      podcast: null,
+      signature: shelf && shelf.signature ? String(shelf.signature) : ''
+    };
+    state.exports++;
+    return client.visitor.export(payload, unreadable ? 'unavailable' : null).then(function (r) {
+      if (!r.ok) {
+        /* The old ticket is still live server-side; leave its surface standing and
+           say so, rather than closing it as though the refusal had revoked it. */
+        if (fresh && state.transfer && typeof state.transfer.fail === 'function') state.transfer.fail(r.code);
+        noteError(r.code);
+        return r;
+      }
+      /* The Worker's answer is the only one this page repeats. A database whose library
+         table is not there yet reports attached:false, and a Worker from before the
+         feature reports nothing at all; both have to leave the note silent, because a
+         ticket that physically cannot carry a shelf must not be described as carrying one. */
+      if (r.data && r.data.podcast) offer.podcast = r.data.podcast;
+      showTransfer(r.data.transfer_code, r.data.expires_at, r.data.server_time, null, offer);
+      return r;
+    }, function (e) {
+      noteError(e && e.message ? e.message : e);
+      return { ok: false, code: 'network' };
+    });
+  }
+
   function exportIdentity(fresh) {
-    var client = apiClient();
+    var client = apiClient(), held = null, left = null;
     if (!client) return Promise.resolve({ ok: false, code: 'no-api' });
     if (!visitorToken()) {
       return ensureIdentity().then(function (got) {
@@ -770,27 +962,22 @@
        re-opening it shows what is left rather than quietly minting a replacement.
        A replacement is what retires the previous code server-side. */
     if (!fresh && state.lastTransfer && state.lastTransfer.code) {
-      var held = state.lastTransfer;
-      var left = held.ttl === null ? null : held.ttl - Math.floor((Date.now() - held.openedAt) / 1000);
-      if (left === null || left > 0) {
-        showTransfer(held.code, held.expires_at, held.server_time, left);
-        return Promise.resolve({ ok: true, reused: true, code: held.code });
-      }
+      held = state.lastTransfer;
+      left = held.ttl === null ? null : held.ttl - Math.floor((Date.now() - held.openedAt) / 1000);
+      if (left !== null && left < REUSE_MIN_SEC) held = null;
     }
-    state.exports++;
-    return client.visitor.export().then(function (r) {
-      if (!r.ok) {
-        /* The old ticket is still live server-side; leave its surface standing and
-           say so, rather than closing it as though the refusal had revoked it. */
-        if (fresh && state.transfer && typeof state.transfer.fail === 'function') state.transfer.fail(r.code);
-        noteError(r.code);
-        return r;
+    return shelfOffer().then(function (shelf) {
+      var sig = shelf && shelf.signature ? String(shelf.signature) : '';
+      /* A show added while a code sat open is the one case where reusing it would lie: the
+         other device would link and find the shelf short by whatever was added. So the
+         fingerprint decides — same shelf, same code; different shelf, a new code that
+         supersedes the one on screen. */
+      if (held && (left === null || sig === String(held.signature || ''))) {
+        showTransfer(held.code, held.expires_at, held.server_time, left,
+          { podcast: held.podcast || null, signature: held.signature || '' });
+        return { ok: true, reused: true, code: held.code, podcast: held.podcast || null };
       }
-      showTransfer(r.data.transfer_code, r.data.expires_at, r.data.server_time);
-      return r;
-    }, function (e) {
-      noteError(e && e.message ? e.message : e);
-      return { ok: false, code: 'network' };
+      return mintTransfer(client, fresh, shelf);
     });
   }
 
@@ -1954,7 +2141,14 @@
     var incoming = takeVisitorParam();
     var boot = incoming ? receiveTransfer(incoming, true) : Promise.resolve(null);
     boot.then(ensureIdentity).then(function () {
-      return loadFeed(true);
+      loadFeed(true);
+      /* A shelf an earlier scan could not write is retried once this device has its
+         identity again: the cloud copy is still waiting for exactly this, and the visitor
+         never agreed to lose their library to a write that happened to fail. A load that
+         is itself the scan needs no retry — it has the payload in hand already, and a
+         second read of the same shelf in the same minute would only fail the same way. */
+      if (incoming) return null;
+      return retryPendingShelf();
     });
     /* A scan aimed at a Void this device already has open never reloads it: the
        address differs only by its fragment, so the browser fires hashchange and
@@ -2038,6 +2232,11 @@
       };
     },
     exportIdentity: exportIdentity,
+    /* The podcast half, exposed so a test — or a visitor with a console open — can see
+       what is waiting to be written rather than guessing from a sentence in a dialog.
+       It reports whether something is held, never the payload itself. */
+    retryShelf: retryPendingShelf,
+    pendingShelf: function () { var t = shelfModule(); return !!heldShelf(t); },
     /* The consent-safe import: the identity entry's Connect action goes through
        here, never through importIdentity below, so a device that already holds a
        record is asked before it is replaced. */

@@ -6,6 +6,8 @@
    Pure state helpers are exported for Node tests; every storage access is
    guarded. exportPayload() is the future Void Key shape (schemaVersion 1):
    one versioned JSON object, metadata only — audio files are never part of it.
+   applyPayload() is the other half of that shape: the destination side of an
+   anonymous identity transfer, which merges a shelf in and writes it atomically.
    Loaded only from the flag-ON branch. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) { module.exports = factory(); }
@@ -190,9 +192,11 @@
     };
   }
   function parseSaved(raw) {
-    if (typeof raw !== 'string' || !raw) { return { saved: [] }; }
-    var p;
-    try { p = JSON.parse(raw); } catch (e) { return { saved: [] }; }
+    var p = raw;
+    if (typeof raw === 'string') {
+      if (!raw) { return { saved: [] }; }
+      try { p = JSON.parse(raw); } catch (e) { return { saved: [] }; }
+    }
     var list = Array.isArray(p) ? p : (isObj(p) && Array.isArray(p.saved) ? p.saved : []);
     var out = [], seen = {};
     list.forEach(function (s) {
@@ -366,6 +370,107 @@
   /* An entry is written the moment an episode starts, so existence = started. */
   function isUnlistened(entry) { return !entry; }
 
+  /* ---- identity transfer: a shelf arriving from another device ----
+     A transfer adds. Whatever this device already had stays, and the incoming
+     library is layered on top: nothing here unsubscribes a show, deletes a saved
+     snapshot or forgets a place somebody stopped listening, because the one thing a
+     mistyped QR code must never be able to do is replace a library. The single
+     exception is freshness: where both devices describe the same show, the record
+     that was fetched later wins, and an empty field on that record is filled from
+     the other side rather than erasing what was known.
+
+     Preferences are the one section treated as intent rather than data. A rate is
+     how a person listens, so it follows them. A volume is how a room is wired, so a
+     destination that has already set one keeps it. */
+  function shelfPreferences(payload) {
+    var p = isObj(payload) ? payload : {};
+    var src = isObj(p.preferences) ? p.preferences : p;
+    var out = {};
+    if (typeof src.rate === 'number' && isFinite(src.rate)) { out.rate = parseRate(src.rate); }
+    if (typeof src.volume === 'number' && isFinite(src.volume)) { out.volume = parseVolume(src.volume); }
+    return out;
+  }
+
+  function mergeRecord(mine, theirs) {
+    if (!mine) { return theirs; }
+    var primary = num(theirs.lastFetchedAt) > num(mine.lastFetchedAt) ? theirs : mine;
+    var secondary = primary === theirs ? mine : theirs;
+    var out = {};
+    Object.keys(primary).forEach(function (f) { out[f] = primary[f]; });
+    Object.keys(secondary).forEach(function (f) {
+      var value = out[f];
+      if (value === undefined || value === null || value === '' || (typeof value === 'number' && value === 0 && num(secondary[f]) !== 0)) {
+        out[f] = secondary[f];
+      }
+    });
+    return out;
+  }
+
+  /* Pure: takes the state and saved list this device holds (raw string, parsed
+     object or omitted) plus the payload a transfer delivered, and returns the
+     merged pair with a summary of what it added. */
+  function mergeShelf(current, incoming) {
+    var held = isObj(current) ? current : {};
+    var a = parseState(held.state);
+    var savedA = parseSaved(held.saved).saved;
+    var b = parseState(incoming);
+    var savedB = parseSaved(incoming && incoming.saved).saved;
+    var next = copyState(a);
+    var addedShows = 0, addedEpisodes = 0, addedSaved = 0, restored = 0;
+
+    Object.keys(b.shows).forEach(function (id) {
+      var before = next.shows[id];
+      next.shows[id] = mergeRecord(before, b.shows[id]);
+      if (!before) { addedShows++; }
+    });
+    (incoming && Array.isArray(incoming.subscriptions) ? incoming.subscriptions : []).forEach(function (id) {
+      if (!next.shows[id] || next.subscriptions.indexOf(id) >= 0) { return; }
+      next.subscriptions.push(id);
+    });
+    Object.keys(b.episodes).forEach(function (id) {
+      if (!next.shows[id]) { return; }
+      var mine = next.episodes[id] || [];
+      var seen = {};
+      mine.forEach(function (e) { seen[e.id] = true; });
+      var fresh = b.episodes[id].filter(function (e) { return !seen[e.id]; });
+      if (!fresh.length) { return; }
+      var merged = mine.concat(fresh);
+      next.episodes[id] = merged.length > EPISODE_CAP ? merged.slice(0, EPISODE_CAP) : merged;
+      addedEpisodes += Math.min(fresh.length, merged.length - mine.length);
+    });
+    Object.keys(b.opened).forEach(function (id) {
+      if (!next.shows[id]) { return; }
+      if (num(b.opened[id]) > num(next.opened[id])) { next.opened[id] = b.opened[id]; }
+    });
+    Object.keys(b.progress).forEach(function (id) {
+      var mine = next.progress[id];
+      if (mine && num(mine.updatedAt) >= num(b.progress[id].updatedAt)) { return; }
+      next.progress[id] = b.progress[id];
+      restored++;
+    });
+    if (!next.queue.length && b.queue.length) { next.queue = b.queue.slice(); }
+
+    var prefs = shelfPreferences(incoming);
+    if (prefs.rate !== undefined) { next.rate = prefs.rate; }
+    if (prefs.volume !== undefined && num(next.volume) === VOLUME_DEFAULT) { next.volume = prefs.volume; }
+
+    var saved = savedA.slice();
+    var savedIds = {};
+    saved.forEach(function (s) { savedIds[s.id] = true; });
+    savedB.forEach(function (s) {
+      if (savedIds[s.id]) { return; }
+      savedIds[s.id] = true;
+      saved.push(s);
+      addedSaved++;
+    });
+
+    return {
+      state: next,
+      saved: saved,
+      summary: { shows: addedShows, episodes: addedEpisodes, saved: addedSaved, resumed: restored }
+    };
+  }
+
   function isQuotaError(e) {
     return !!e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014 || /quota/i.test(String(e.message || '')));
   }
@@ -464,6 +569,29 @@
     }
     function savedIds() { return savedState.saved.map(function (s) { return s.id; }); }
 
+    /* Both keys or neither. A restore that half-wrote would leave a device showing
+       subscriptions whose saved episodes never arrived, and the transfer would then
+       confirm a payload the owner cannot get back — so a failed write is rolled back
+       and reported, and the cloud copy stays behind for the retry. */
+    function restoreKeys(nextState, nextSaved) {
+      if (!st) { return { ok: false, error: 'storage_unavailable' }; }
+      var previousMain = read(KEY);
+      var payload = copyState(nextState);
+      payload.v = SCHEMA_VERSION;
+      try { st.setItem(KEY, JSON.stringify(payload)); }
+      catch (e) { return { ok: false, error: isQuotaError(e) ? 'quota' : 'write_failed' }; }
+      try { st.setItem(SAVED_KEY, JSON.stringify({ saved: nextSaved })); }
+      catch (e2) {
+        if (previousMain === null) {
+          try { if (st.removeItem) { st.removeItem(KEY); } else { st.setItem(KEY, ''); } } catch (e3) {}
+        } else {
+          try { st.setItem(KEY, previousMain); } catch (e4) {}
+        }
+        return { ok: false, error: isQuotaError(e2) ? 'quota' : 'write_failed' };
+      }
+      return { ok: true };
+    }
+
     return {
       key: KEY,
       savedKey: SAVED_KEY,
@@ -513,7 +641,10 @@
       removeSaved: function (episodeId) { savedState = withoutSaved(savedState, episodeId); persistSaved(); emit(); return savedState.saved.slice(); },
       /* Future Void Key payload (Stage 3C): one versioned JSON object.
          Metadata only — audio files are never part of it. schemaVersion is the
-         export contract, independent of the local SCHEMA_VERSION. */
+         export contract, independent of the local SCHEMA_VERSION.
+         `preferences` is the same pair restated as one object, because it is the
+         shape an identity transfer carries to another device; `rate` stays at the
+         top level for the readers that were written before it existed. */
       exportPayload: function () {
         return {
           schemaVersion: 1,
@@ -525,8 +656,23 @@
           queue: state.queue.slice(),
           progress: JSON.parse(JSON.stringify(state.progress)),
           saved: savedState.saved.slice(),
-          rate: parseRate(state.rate)
+          rate: parseRate(state.rate),
+          volume: parseVolume(state.volume),
+          preferences: { rate: parseRate(state.rate), volume: parseVolume(state.volume) }
         };
+      },
+      /* The destination half of an identity transfer: merge what arrived, write it,
+         and say honestly whether it took. The caller only confirms the cloud copy
+         once this reports ok. */
+      applyPayload: function (payload) {
+        if (!isObj(payload) || payload.schemaVersion !== 1) { return { ok: false, error: 'unsupported_payload' }; }
+        var merged = mergeShelf({ state: state, saved: savedState.saved }, payload);
+        var written = restoreKeys(merged.state, merged.saved);
+        if (!written.ok) { return written; }
+        state = merged.state;
+        savedState = { saved: merged.saved };
+        emit();
+        return { ok: true, added: merged.summary, shows: state.subscriptions.length };
       },
       onChange: function (fn) {
         listeners.push(fn);
@@ -572,6 +718,8 @@
     withSaved: withSaved,
     withoutSaved: withoutSaved,
     pruneProgress: pruneProgress,
+    mergeShelf: mergeShelf,
+    shelfPreferences: shelfPreferences,
     listenedFraction: listenedFraction,
     isUnlistened: isUnlistened
   };

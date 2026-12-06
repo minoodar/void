@@ -216,8 +216,12 @@
         /* Never say a code "is open": the panel cannot know whether the visitor has
            since closed the surface, spent the code, or let it run out, and a claim of
            an open ticket is exactly the kind of false reassurance this dialog must not
-           give. The surface itself carries what closing and replacing mean. */
-        setStatus('A one-time code was made. It expires five minutes after it was made.');
+           give. The surface itself carries what closing and replacing mean.
+           The shows are named only when the Worker took them: an answer of attached:false
+           would otherwise be the panel claiming a copy that never left the device. */
+        setStatus('A one-time code was made' + (r.podcast && r.podcast.attached && r.podcast.shows
+          ? ' and it carries ' + r.podcast.shows + ' podcast show' + (r.podcast.shows === 1 ? '' : 's')
+          : '') + '. It expires five minutes after it was made.');
       } else {
         setStatus(statusFor(r));
       }
@@ -572,7 +576,13 @@
     showBtn.appendChild(doc.createTextNode('Show transfer QR'));
     a = doc.createElement('span');
     a.className = 'vid-act__hint';
-    a.textContent = 'A one-time code for another device, gone in minutes.';
+    /* The shelf is promised conditionally and not flatly: this panel cannot know, when it
+       is built, whether the backend in front of it can carry one, and a visitor whose
+       Worker predates the feature or whose bundle would not load must not have been told
+       their shows were on their way. What Void actually took is said in the status line
+       below and in the code's own dialog. */
+    a.textContent = 'A one-time code for another device, gone in minutes. ' +
+      'Your podcast shows move with it when Void can carry them.';
     showBtn.appendChild(a);
     showBtn.addEventListener('click', onShow);
     connectBtn = doc.createElement('button');
