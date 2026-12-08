@@ -931,11 +931,15 @@
        markup is only a conversation surface. void-intelligence.js carries the live Worker host
        and the public Turnstile sitekey; the Worker already answers ready on /health and admits
        this hostname, but the human check itself only solves once the page is served from
-       minoodar.github.io, because the widget is hostname-locked there. Nothing in this flow asks
-       the visitor to click: the check runs while the panel opens, a wait that never answers is
-       bounded and turns into a retry that keeps the typed text, and the Worker still verifies
-       every token itself. No microphone, no speech, no autoplay and no stored transcript: the
-       conversation lives in this tab's memory and holds only the last few turns when it sends. The
+       minoodar.github.io, because the widget is hostname-locked there. Whether a check is asked
+       for at all is the Worker's setting, not this page's: the panel opens by requesting a
+       session with no token, and a Worker that answers has nothing to verify, so Cloudflare's
+       script is never fetched and no challenge is shown. Nothing in this flow asks the visitor
+       to click: where a check is required it runs while the panel opens, a wait that never
+       answers is bounded and turns into a retry that keeps the typed text, and the Worker still
+       verifies every token itself. No microphone, no speech, no autoplay and no stored
+       transcript: the conversation lives in this tab's memory and holds only the last few turns
+       when it sends. The
        recommendation list is rendered from ids the server matched against the live Golden
        Folder catalogue, never from ids invented here, and the folder button activates the
        existing #void-golden-folder control rather than starting audio. Like the destinations
@@ -1896,7 +1900,7 @@
        the model is called only when the visitor presses send. It owns no audio, no queue and
        no player state, and stores nothing: a reload, a tab close or pagehide ends the
        conversation. Retire the feature by deleting these two tags and the dialog. -->
-  <script src="void-intelligence.js?v=20261208b" defer></script>
+  <script src="void-intelligence.js?v=20261208d" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic

@@ -21,7 +21,7 @@ call or persistent memory.
 | `schema.sql` | The counters table for a fresh install. |
 | `migrations/2026-12-07-intelligence-phase1.sql` | The same table as an additive, idempotent migration. |
 | `wrangler.toml` | Bindings and non-secret variables. |
-| `test/worker.test.mjs` | 121 offline assertions — no network, no wrangler, no inference cost. |
+| `test/worker.test.mjs` | 140 offline assertions — no network, no wrangler, no inference cost. |
 | `TEST-REPORT.md` | What was actually run on 2026-12-07, with the baseline comparison and the limits of that evidence. |
 
 ## Bindings
@@ -32,7 +32,8 @@ call or persistent memory.
 | `AI` | Workers AI | Adds `env.AI.run(model, { messages, … })`. Requires Workers AI enabled on the account. |
 | `IDENTITY_SALT` | secret | Keys the visitor hash. Rotate → every session token dies and quota windows start clean. |
 | `SESSION_SIGNING_KEY` | secret | Signs session tokens. Rotate → sessions are invalidated, nothing else. |
-| `TURNSTILE_SECRET` | secret | Server-side Siteverify secret. |
+| `TURNSTILE_SECRET` | secret | Server-side Siteverify secret. Unused while `TURNSTILE_ENABLED` has the check off. |
+| `TURNSTILE_ENABLED` | var | Human verification on or off, read **once** in `resolveConfig`. Shipped as `"0"`: a session is minted without a challenge token. `1`/`true`/`on`/`yes` make the token mandatory again; anything else — including a typo — leaves it off, and `/health` says which. A redeploy, never a code change. |
 
 `wrangler.toml` deliberately contains **no** plaintext secret. Local development reads
 `.dev.vars` (git-ignored).
@@ -78,13 +79,48 @@ The commands above are a hand-off, not something an agent has executed.
   always-failing `2x…` / `3x…` siblings) are valid only for `localhost` — which is why
   `ENVIRONMENT=local-dev` skips the hostname check.
 
+## Human verification is a setting, not a page decision
+
+This release ships `TURNSTILE_ENABLED = "0"`: visitors open the panel, send a message and
+get an answer without completing a challenge. `void-intelligence.js` learns that by posting
+`{}` to `/v1/session` once per page view — `200` means no check is required and carries the
+session, so `challenges.cloudflare.com` is never fetched and no widget is rendered; `400
+challenge_failed` means it is, and the panel runs the widget path from PR #34/#35 unchanged.
+Nothing in the page reads or stores the policy, so it cannot be talked around from the client.
+
+**Turning it back on is one line and one deploy:** set `TURNSTILE_ENABLED = "1"` in
+`wrangler.toml` (or the dashboard's Variables pane) and `wrangler deploy`. Neither the
+frontend nor Pages needs a rebuild — the same shipped page arms the widget again on its own.
+A visitor already sitting in the panel is not stranded by that deploy: the next turn they send
+discovers the change (`400 challenge_failed`, or `401 token_expired` for a session that outlived
+the switch), arms the widget, and finishes the same turn without a second press of Send. That
+handoff is what the `flip` browser probe covers — see `TEST-REPORT.md`.
+
+Disabling the challenge removes the human-verification step and nothing else. Still enforced
+with it off, and covered by the offline suite: the exact-origin allowlist, a required
+`CF-Connecting-IP`, the HMAC-signed 900-second session, the 20 KB / 8-message / 2,000- and
+8,000-character input limits and control-character refusal, the per-visitor 20/hour and
+60/day ceilings, the global 2,000-call and 9,000-neuron ceilings with the spend breaker, and
+provider timeout/error handling with its compensation. `/v1/session` still spends no quota.
+
+What this trades, plainly: with the check on, a scripted client had to solve a Cloudflare
+challenge per session; with it off, an attacker can mint sessions freely and each new source
+address brings a fresh 20/hour. The global ceilings are what bound the damage, and they are
+unchanged. That is why the control belongs on the server and why the toggle is worth keeping.
+
+A future admin-panel control ("Human verification (Turnstile)") cannot reuse the letters
+Worker: `void-intelligence` has no admin route, no admin secret, and no binding to
+`void-galaxy-letters-db`, and it must not gain one. The proposal is a row in this Worker's
+own D1 behind an `ADMIN_SECRET`-style route — see `PROPOSAL-admin-turnstile-toggle.md` — and
+until it exists, this variable is the only switch.
+
 ## Local development
 
 ```bash
 cd worker/intelligence
 cp .dev.vars.example .dev.vars      # fill in test values
 npx wrangler dev --local --port 8790
-node test/worker.test.mjs           # 121 offline assertions
+node test/worker.test.mjs           # 140 offline assertions
 npm test
 ```
 

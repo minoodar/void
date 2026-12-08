@@ -43,6 +43,28 @@ Origin: https://minoodar.github.io
 `token` is a string of 10–2048 characters matching `[A-Za-z0-9._-]`. Anything else is
 refused locally, without calling Siteverify.
 
+**Human verification is a server-side setting.** `TURNSTILE_ENABLED` decides it, and the
+Worker is the only place that reads it — a body field, a header, or a query string cannot
+change it either way.
+
+- `TURNSTILE_ENABLED` unset, `0`, `off`, or unrecognised (the state this release ships in):
+  the request body is not consulted for a token at all, Siteverify is never called, and a
+  session is minted. A `token` left in the body by a page that has not caught up is ignored
+  rather than refused, so a Pages release and a Worker release minutes apart cannot strand
+  a visitor on either side of the flip.
+- `TURNSTILE_ENABLED` = `1` / `true` / `on` / `yes`: everything above applies exactly as it
+  did before — missing, malformed, oversized, foreign-hostname and refused tokens yield
+  `400 challenge_failed` and no session.
+
+What does **not** depend on the setting: the origin allowlist, `CF-Connecting-IP` being
+required, the HMAC-signed and expiring session token, every payload and content limit, the
+per-visitor hourly and daily ceilings, the global call and neuron ceilings, and provider
+error handling. `/v1/session` spends no quota in either mode.
+
+A client that does not know which mode it is in can ask by posting `{}`: `200` means no
+check is required (and hands back the session), `400 challenge_failed` means it is. That is
+how `void-intelligence.js` decides whether to load the widget at all.
+
 **200**
 
 ```json
@@ -125,13 +147,15 @@ provider really was reached.
 
 ```json
 { "ok": true, "service": "void-intelligence", "version": "1.0.0",
-  "status": "ready", "checks": { "database": "ok", "provider": "ok", "challenge": "ok" } }
+  "status": "ready", "checks": { "database": "ok", "provider": "ok", "challenge": "disabled" } }
 ```
 
 `status` is `ready` (200) when the database and provider both answer, `degraded` (200)
-when the challenge secret is absent, `unavailable` (503) otherwise. Only three words
-per check — `ok` / `unavailable` — never a secret name, a model id, an origin list, or
-a provider message.
+when a release that **requires** the human check has no secret, `unavailable` (503)
+otherwise. `checks.challenge` is `disabled` when `TURNSTILE_ENABLED` has the check off —
+the shipped state, and the only place an operator can see which way the setting resolved —
+and otherwise `ok` / `unavailable`. No secret name, model id, origin list or provider
+message is ever returned.
 
 ## Errors
 

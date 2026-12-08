@@ -105,3 +105,43 @@ harness timing, not as passing evidence for those two checks under load.
 - Not tested on the Chromium-70 Android TV shell, on a real phone, or with a keyboard-only pass
   through the rail (the layout CSS is written for those targets, the probe was desktop Chrome).
 - `Retry-After` was verified as emitted, not as honoured by a client other than this panel.
+
+## Addendum — 2026-12-08, "human verification is a setting"
+
+Same discipline: loopback fixture, stubbed `AI.run`, no production Worker, no inference cost.
+Branch `feature/intelligence-optional-verification` from `origin/main` `f005154`.
+
+Backend, offline:
+
+```
+$ node worker/intelligence/test/worker.test.mjs
+PASSED 140/140  (void-intelligence, offline)
+```
+
+The original 121 run with `TURNSTILE_ENABLED=1` in the harness environment, so every assertion
+about a mandatory challenge still describes the enabled release. The 19 new ones cover the off
+state and the boundary between them: a tokenless session minted with zero Siteverify calls, an
+unset variable and a typo both meaning *off*, the four recognised enable words, a stale `token`
+field ignored rather than refused, the session still expiring and still authenticating (a forged
+bearer refused with zero AI calls), origin/CORS/IP/payload/limit ceilings all still enforced, no
+body field able to flip the setting from either side, no new route, and the shipped
+`wrangler.toml` pinned to `"0"`.
+
+Frontend, real Chrome over CDP — four scenarios, 58 checks, all passing:
+
+| Scenario | Mock policy | Result | What it pins down |
+| --- | --- | --- | --- |
+| `scenario-off` | `TURNSTILE_ENABLED=0` | 19/19 | no `challenges.cloudflare.com` request ever leaves the page, no script tag, `typeof turnstile === 'undefined'`, slot collapsed with 0 iframes, one tokenless session reused across turns and a cleared conversation, zero exceptions |
+| `scenario-on` | `=1` | 16/16 | two boots: the real widget path still loads Cloudflare, says "Confirming you are human…", and ends in a named retry notice when unsolved; with a stubbed widget that answers, the slot arms at 65 px, collapses on token, and the session is minted **with** the token before the turn completes |
+| `scenario-flip` | off, then on mid-conversation | 11/11 | a visitor already in the panel survives the deploy: a dead session returns `401 token_expired`, the discovery request then gets `400 challenge_failed`, the widget arms once, and the *same* turn completes without a second press and without an error notice |
+| `scenario-fa` | `=0`, `navigator.language=fa-IR` | 12/12 | Persian chrome, `dir=rtl` on the dialog, ZWNJ preserved into the payload with `lang:"fa"`, and no verification wording in either language at any point |
+
+The flip scenario is what found a real defect in the frontend: one retry flag covered both "my
+session died" and "the server started asking for a check", so the second cause in the same turn
+surfaced as a failure the visitor had not caused. `runAgain()` now allows one retry per cause.
+`index.html` re-keys `void-intelligence.js` to `?v=20261208d` for that.
+
+What the addendum does **not** prove: nothing here contacted the deployed Worker (whose live
+version predates PR #34), no real Siteverify answer was validated against a real widget token, and
+no real model turn happened. Deployment state is proven only by `wrangler deployments list` after
+the owner deploys.
