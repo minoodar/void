@@ -1,0 +1,7 @@
+# Copy to .dev.vars and fill with local test values. Never commit .dev.vars.
+# Cloudflare all-pass test secrets are valid on localhost only.
+IDENTITY_SALT=local-dev-identity-salt-change-me
+SESSION_SIGNING_KEY=local-dev-signing-key-change-me
+TURNSTILE_SECRET=1x0000000000000000000000000000AA
+ENVIRONMENT=local-dev
+ALLOW_LOCAL=1

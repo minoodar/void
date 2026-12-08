@@ -1,0 +1,74 @@
+# Void Intelligence — Phase 1.
+# Standalone Worker. Its own D1 database, its own bindings, its own deploy path.
+# Nothing in this file is shared with worker/letters or worker/podcast.
+#
+# NOTHING SECRET GOES IN THIS FILE. IDENTITY_SALT, SESSION_SIGNING_KEY and
+# TURNSTILE_SECRET are set only with `wrangler secret put` (or the dashboard
+# Variables & Secrets pane). See README.md.
+
+name = "void-intelligence"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# Workers AI. Adds `env.AI`, which core.js calls through the provider-neutral
+# complete() seam. Requires the account to have Workers AI enabled.
+[ai]
+binding = "AI"
+
+# A DEDICATED database. Do not reuse void-galaxy-letters-db: AI quota rows would
+# then collide with letter privacy boundaries and share one blast radius.
+#
+# OWNER STEP: `wrangler d1 create void-intelligence-db` prints the real id; paste
+# it below. The placeholder is not a valid attachment, so `wrangler deploy` fails
+# loudly instead of silently writing to the wrong database.
+[[d1_databases]]
+binding = "DB"
+database_name = "void-intelligence-db"
+database_id = "00000000-0000-4000-8000-000000000000"
+
+# No KV, no R2, no Durable Objects, no queues, no cron, no routes. Phase 1 needs
+# none of them and each would be extra state to reason about.
+
+[vars]
+ENVIRONMENT = "production"
+
+# Exact origins only. Wildcards are not supported by design: corsFor() compares
+# whole strings.
+ALLOWED_ORIGINS = "https://minoodar.github.io,https://void.runs-at.dev"
+
+# The model identifier lives here and nowhere else. gemma-4-26b-a4b-it is
+# confirmed available on the Workers Free plan, multilingual (Persian included),
+# and priced at $0.10/M input + $0.30/M output tokens
+# (developers.cloudflare.com/workers-ai/platform/pricing, checked 2026-12-07).
+AI_PROVIDER = "workers-ai"
+AI_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+# Tenths of a degree: 7 -> 0.7. Lyrics revision wants less variety than discovery.
+AI_TEMPERATURE = "7"
+
+# Ceilings. Numbers are integers; core.js clamps them into sane ranges.
+SESSION_TTL_SEC = "900"
+VISITOR_HOURLY_CALLS = "20"
+VISITOR_DAILY_CALLS = "60"
+GLOBAL_DAILY_CALLS = "2000"
+# Kept under the 10,000 Neurons/day Workers AI free allocation so a surge cannot
+# reach the paid tiers unattended. Raise only with owner approval.
+GLOBAL_DAILY_NEURONS = "9000"
+MAX_OUTPUT_TOKENS = "512"
+PROVIDER_TIMEOUT_MS = "30000"
+
+# Golden Folder catalogue source. Read-only GET /tracks; the letters Worker is
+# never written to from here and its code is not modified by this feature.
+CATALOG_ENABLED = "1"
+CATALOG_MAX_TRACKS = "40"
+LETTERS_API_BASE = "https://void-galaxy-letters.minoodar.workers.dev"
+
+# Turnstile widget hostnames. A token minted anywhere else is refused.
+TURNSTILE_HOSTNAMES = "minoodar.github.io,void.runs-at.dev"
+
+# Only needed for a model absent from MODEL_NEURON_RATES in core.js, and only for
+# spend accounting. Values are neurons per million tokens.
+# NEURONS_PER_M_INPUT = "9091"
+# NEURONS_PER_M_OUTPUT = "27273"
+
+[observability]
+enabled = true

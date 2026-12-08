@@ -1,0 +1,913 @@
+/* Void — Intelligence.
+   The triangle in the left rail opens a music and songwriting assistant: discovery and
+   recommendations, artist/genre/cultural context, lyric writing and revision, prompts for
+   AI music tools, and an honest account of what those tools cannot do. It is not a general
+   chatbot, and the persona and guardrails live on the server (worker/intelligence), not
+   here — a client-supplied system prompt is refused by the API.
+
+   Nothing is proactive. This module never opens the panel by itself, never calls the model
+   before the visitor presses send, has no microphone, no speech, no autoplay, no timer
+   running while the panel is closed, and no storage of any kind: the conversation lives in
+   this tab's memory and is gone on reload, close or pagehide. Only the last few turns are
+   sent, and the server keeps no transcript.
+
+   Recommendations arrive only as ids the server matched against the live Golden Folder
+   catalogue. Nothing here invents an id, and a result opens the Golden Folder through its
+   own existing button rather than starting playback behind the visitor's back.
+
+   Both CONFIG values are the live production ones: the Worker at this host answers /health
+   ready, and the sitekey is the public half of the owner's Turnstile widget. If either is ever
+   reverted to a placeholder the panel opens, says so plainly, and asks nothing of the network. */
+(function (global, doc) {
+  'use strict';
+
+  var CONFIG = {
+    /* The intelligence Worker. Verified live: /health answers status ready. */
+    base: 'https://void-intelligence.minoodar.workers.dev',
+    /* A public widget identifier, not a secret: it ships in this file either way. */
+    sitekey: '0x4AAAAAAGkm45-XVotKDOjQ',
+    turnstileScript: 'https://challenges.cloudflare.com/turnstile/v0/api.js'
+  };
+
+  /* Local development override, the same convention the letters client already follows with
+     __VOID_API_BASE__: a dev harness may point this panel at `wrangler dev` on its own port
+     and at the all-pass test sitekey, without editing the shipped file. Loopback only, so a
+     page can never be redirected to an arbitrary host through these globals, and a published
+     page that does not define them is untouched. */
+  var LOOPBACK = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
+  var devBase = global.__VOID_INTELLIGENCE_BASE__;
+  if (typeof devBase === 'string' && LOOPBACK.test(devBase)) CONFIG.base = devBase.replace(/\/+$/, '');
+  var devKey = global.__VOID_INTELLIGENCE_SITEKEY__;
+  if (typeof devKey === 'string' && /^[A-Za-z0-9_-]{10,32}$/.test(devKey)) CONFIG.sitekey = devKey;
+
+  var LIMITS = { historyKeep: 30, historySend: 6, maxChars: 1800, renderMax: 4000, requestMs: 40000, sessionMs: 15000, challengePollMs: 80, challengeWaitMs: 15000 };
+  var PLAYER_KEYS = { k: 1, m: 1, n: 1, p: 1, f: 1, w: 1, ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1 };
+
+  var STR = {
+    en: {
+      title: 'Void Intelligence',
+      intro: 'Ask about music, or bring a lyric to work on.',
+      hint: 'Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do',
+      placeholder: 'Describe a mood, a song, a line that is not landing…',
+      send: 'Send',
+      thinking: 'Thinking…',
+      verifying: 'Confirming you are human…',
+      close: 'Close',
+      clear: 'New conversation',
+      cleared: 'Started a new conversation.',
+      retry: 'Try again',
+      folder: 'Open the Golden Folder',
+      folderBusy: 'The Golden Folder is not available right now.',
+      picks: 'From the Golden Folder',
+      footnote: 'No microphone. No autoplay. This conversation stays in this tab.',
+      notConfigured: 'The assistant is not connected yet — its service address still has to be filled in.',
+      noTurnstile: 'The human check could not load. Check your connection and try again.',
+      offline: 'You appear to be offline.',
+      rateLimited: 'Too many requests. Try again in {n}.',
+      capacity: 'The assistant has reached today’s limit. It returns tomorrow.',
+      providerFailed: 'The model did not answer. Try again in a moment.',
+      timeout: 'The model took too long. Try again.',
+      expired: 'Your session ended. Send that again.',
+      tooLong: 'That is longer than one message allows. Split it.',
+      unknown: 'Something went wrong on the way to the assistant.',
+      minutes: '{n} min',
+      seconds: '{n}s',
+      you: 'You',
+      assistant: 'Void',
+      copy: 'Copy',
+      copied: 'Copied',
+      examples: ['Songs like a rainstorm I can write to', 'Help me finish this second verse', 'A Suno prompt for a 90s Persian ballad'],
+      ariaLabel: 'Void Intelligence — music and songwriting assistant',
+      inputLabel: 'Message for Void Intelligence',
+      statusLabel: 'Assistant status'
+    },
+    fa: {
+      title: 'هوش کهکشانی',
+      intro: 'دربارهٔ موسیقی بپرس، یا یک ترانه برای کار کردن بیاور.',
+      hint: 'کشف و پیشنهاد موسیقی · هنرمند، ژانر و صحنه · ترانه‌سرایی و شعر · پرامپت برای هوش مصنوعی موسیقی · کاری از این ابزارها برنمی‌آید',
+      placeholder: 'یک حال‌وهوا، یک آهنگ، یا بندی که نمی‌نشیند را بنویس…',
+      send: 'بفرست',
+      thinking: 'دارد فکر می‌کند…',
+      verifying: 'در حال تأیید انسانی بودن…',
+      close: 'بستن',
+      clear: 'گفت‌وگوی تازه',
+      cleared: 'گفت‌وگوی تازه آغاز شد.',
+      retry: 'دوباره',
+      folder: 'باز کردن پوشهٔ طلایی',
+      folderBusy: 'پوشهٔ طلایی همین حالا در دسترس نیست.',
+      picks: 'از پوشهٔ طلایی',
+      footnote: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو فقط در همین تب می‌ماند.',
+      notConfigured: 'دستیار هنوز به سرویسش وصل نشده — نشانی آن باید وارد شود.',
+      noTurnstile: 'بررسی انسانی بارگذاری نشد. اتصال را ببین و دوباره تلاش کن.',
+      offline: 'به نظر می‌رسد آفلاین هستید.',
+      rateLimited: 'درخواست‌ها زیاد بود. دوباره پس از {n}.',
+      capacity: 'دستیار به سقف امروز رسیده است. فردا بازمی‌گردد.',
+      providerFailed: 'مدل پاسخ نداد. کمی دیگر دوباره تلاش کن.',
+      timeout: 'مدل دیر کرد. دوباره تلاش کن.',
+      expired: 'جلسه تمام شد. دوباره بفرست.',
+      tooLong: 'این از اندازهٔ یک پیام بلندتر است. تقسیمش کن.',
+      unknown: 'چیزی در راه رسیدن به دستیار اشتباه شد.',
+      minutes: '{n} دقیقه',
+      seconds: '{n} ثانیه',
+      you: 'شما',
+      assistant: 'وید',
+      copy: 'کپی',
+      copied: 'کپی شد',
+      examples: ['آهنگ‌هایی مثل یک باران که بتوانم رویش بنویسم', 'در تمام کردن بند دوم کمکم کن', 'یک پرامپت Suno برای بالاد فارسی دههٔ هفتاد'],
+      ariaLabel: 'هوش کهکشانی — دستیار موسیقی و ترانه‌سرایی',
+      inputLabel: 'پیام به هوش کهکشانی',
+      statusLabel: 'وضعیت دستیار'
+    }
+  };
+
+  var trigger = doc.getElementById('void-topnav-intelligence');
+  var dialog = doc.getElementById('void-intelligence');
+  if (!trigger || !dialog) return;
+
+  var els = {
+    title: dialog.querySelector('.void-intelligence__title'),
+    hint: dialog.querySelector('.void-intelligence__hint'),
+    log: dialog.querySelector('.void-intelligence__log'),
+    empty: dialog.querySelector('.void-intelligence__empty'),
+    emptyText: dialog.querySelector('.void-intelligence__empty-text'),
+    examples: dialog.querySelector('.void-intelligence__examples'),
+    status: dialog.querySelector('.void-intelligence__status'),
+    input: dialog.querySelector('.void-intelligence__input'),
+    counter: dialog.querySelector('.void-intelligence__count'),
+    send: dialog.querySelector('.void-intelligence__send'),
+    clear: dialog.querySelector('.void-intelligence__clear'),
+    closer: dialog.querySelector('.void-intelligence__close'),
+    folder: dialog.querySelector('.void-intelligence__folder'),
+    notice: dialog.querySelector('.void-intelligence__notice'),
+    noticeText: dialog.querySelector('.void-intelligence__notice-text'),
+    noticeRetry: dialog.querySelector('.void-intelligence__notice-retry'),
+    turnstile: dialog.querySelector('.void-intelligence__turnstile'),
+    footnote: dialog.querySelector('.void-intelligence__footnote'),
+    panel: dialog.querySelector('.void-intelligence__panel')
+  };
+  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'examples', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'folder', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
+  for (var ri = 0; ri < required.length; ri++) {
+    if (!els[required[ri]]) return;
+  }
+
+  var lang = detectLang();
+
+  /* In-memory only. Never written to any storage API, and cleared on pagehide. */
+  var history = [];
+  var session = { token: '', expiresAt: 0 };
+  var challenge = { state: 'idle', token: '' };
+  var challengeWaiters = [];
+  var widgetId = '';
+  var busy = false;
+  var turnId = 0;
+  var retryText = '';
+  var queuedText = '';
+
+  function detectLang() {
+    try {
+      var declared = (doc.documentElement.getAttribute('lang') || '').toLowerCase();
+      var nav = ((global.navigator && (global.navigator.language || global.navigator.userLanguage)) || '').toLowerCase();
+      if (declared.indexOf('fa') === 0 || nav.indexOf('fa') === 0) return 'fa';
+    } catch (e) {}
+    return 'en';
+  }
+
+  function S(key) {
+    var pack = STR[lang] || STR.en;
+    return pack[key] !== undefined ? pack[key] : STR.en[key];
+  }
+
+  function fill(template, value) {
+    return String(template).replace('{n}', value);
+  }
+
+  function humanise(seconds) {
+    var n = Math.max(1, Math.round(Number(seconds) || 0));
+    if (n < 120) return fill(S('seconds'), n);
+    return fill(S('minutes'), Math.round(n / 60));
+  }
+
+  function placeholder(value) {
+    return !value || value.indexOf('REPLACE') !== -1;
+  }
+
+  function configured() {
+    if (placeholder(CONFIG.base) || placeholder(CONFIG.sitekey)) return false;
+    /* Production is https-only; plain http is admitted solely for the loopback override. */
+    return /^https:\/\//.test(CONFIG.base) || LOOPBACK.test(CONFIG.base);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* static text                                                      */
+  /* ---------------------------------------------------------------- */
+
+  function paintStatic() {
+    dialog.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
+    dialog.setAttribute('aria-label', S('ariaLabel'));
+    els.title.textContent = S('title');
+    els.hint.textContent = S('hint');
+    els.emptyText.textContent = S('intro');
+    els.input.setAttribute('placeholder', S('placeholder'));
+    els.input.setAttribute('aria-label', S('inputLabel'));
+    els.status.setAttribute('aria-label', S('statusLabel'));
+    /* The glyph stays in markup: this button is a 30px circle, so writing the phrase into it
+       as text spills over the close button and past the panel edge. */
+    els.clear.setAttribute('aria-label', S('clear'));
+    els.clear.setAttribute('title', S('clear'));
+    els.folder.textContent = S('folder');
+    els.closer.setAttribute('aria-label', S('close'));
+    els.closer.setAttribute('title', S('close'));
+    els.noticeRetry.textContent = S('retry');
+    if (els.footnote) els.footnote.textContent = S('footnote');
+    labelSend();
+    renderExamples();
+    renderLog();
+    applyTrigger();
+  }
+
+  function labelSend() {
+    els.send.textContent = retryText ? S('retry') : S('send');
+  }
+
+  function applyTrigger() {
+    trigger.removeAttribute('aria-disabled');
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', dialog.open ? 'true' : 'false');
+    trigger.setAttribute('aria-label', S('ariaLabel'));
+    trigger.setAttribute('title', S('title'));
+  }
+
+  function renderExamples() {
+    var list = S('examples') || [];
+    els.examples.textContent = '';
+    list.forEach(function (text) {
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'void-intelligence__example';
+      b.setAttribute('dir', 'auto');
+      b.textContent = text;
+      b.addEventListener('click', function () {
+        els.input.value = text;
+        grow();
+        count();
+        focusSoft(els.input);
+      });
+      els.examples.appendChild(b);
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* open and close                                                   */
+  /* ---------------------------------------------------------------- */
+
+  function focusSoft(node) {
+    if (node && node.focus) { try { node.focus({ preventScroll: true }); } catch (e) {} }
+  }
+
+  /* Another panel on top owns the keyboard, exactly as in the destinations menu. */
+  function covered() {
+    var open = doc.querySelectorAll('dialog[open]'), i;
+    for (i = 0; i < open.length; i++) { if (open[i] !== dialog) return true; }
+    return false;
+  }
+
+  function open() {
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch (e) { dialog.setAttribute('open', ''); }
+    }
+    applyTrigger();
+    if (!configured()) {
+      showNotice(S('notConfigured'), false);
+      els.input.disabled = true;
+      els.send.disabled = true;
+      focusSoft(els.closer);
+      return;
+    }
+    els.input.disabled = false;
+    els.send.disabled = busy;
+    showNotice('', false);
+    ensureChallenge();
+    focusSoft(els.input);
+  }
+
+  /* Set on the way out, applied in the 'close' handler: the closing steps run in a queued task
+     and finish with the browser's own focus restore, which would otherwise land on <body>
+     because the element it wants back — the composer — is inside the window just closed. */
+  var wantFocusBack = false;
+
+  function close(refocus) {
+    if (!dialog.open) return;
+    wantFocusBack = refocus !== false;
+    try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); wantFocusBack = false; focusSoft(trigger); }
+  }
+
+  trigger.addEventListener('click', function (e) {
+    e.preventDefault();
+    if (dialog.open) close(false); else open();
+  });
+  els.closer.addEventListener('click', function () { close(); });
+  dialog.addEventListener('click', function (e) { if (e.target === dialog) close(false); });
+  dialog.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
+  /* 'close' runs after the browser has put its own focus back, so this is where the mark gets
+     the caret it lost — and it is the only place that keeps aria-expanded honest. */
+  dialog.addEventListener('close', function () {
+    applyTrigger();
+    if (wantFocusBack) { wantFocusBack = false; setTimeout(function () { focusSoft(trigger); }, 0); }
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* notice lane                                                      */
+  /* ---------------------------------------------------------------- */
+
+  function showNotice(text, canRetry) {
+    if (!text) {
+      els.notice.hidden = true;
+      els.noticeText.textContent = '';
+      return;
+    }
+    els.noticeText.textContent = text;
+    els.noticeRetry.hidden = !canRetry;
+    els.notice.hidden = false;
+  }
+
+  els.noticeRetry.addEventListener('click', function () {
+    showNotice('', false);
+    resetChallenge();
+    ensureChallenge();
+    if (retryText) submit(retryText);
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Turnstile                                                        */
+  /* ---------------------------------------------------------------- */
+
+  /* api.js raises its own load event a few dozen milliseconds before it publishes
+     window.turnstile (measured: 36 ms apart on a warm cache), and it never re-fires for a script
+     that is already in the document. Checking once at either moment therefore refuses a widget
+     that would have rendered a heartbeat later, so the API itself is waited for instead. */
+  function turnstileApi() {
+    var t = global.turnstile;
+    return t && typeof t.render === 'function' ? t : null;
+  }
+
+  function loadTurnstile() {
+    return new Promise(function (resolve, reject) {
+      var timer = null;
+      var settled = false;
+      function stop() { if (timer) { clearInterval(timer); timer = null; } }
+      function done(api) { stop(); if (!settled) { settled = true; resolve(api); } }
+      function fail(reason) { stop(); if (!settled) { settled = true; reject(new Error(reason)); } }
+
+      var have = turnstileApi();
+      if (have) return done(have);
+
+      var script = null, all = doc.getElementsByTagName('script'), i;
+      for (i = 0; i < all.length; i++) {
+        if (all[i].getAttribute('data-void-turnstile') === '1') { script = all[i]; break; }
+      }
+      /* A script that already failed to load will never load on a second wait, and a retry is
+         exactly what the notice button is for, so drop it and ask again. */
+      if (script && script.getAttribute('data-void-turnstile-failed') === '1') {
+        try { script.parentNode.removeChild(script); } catch (e) {}
+        script = null;
+      }
+      if (!script) {
+        script = doc.createElement('script');
+        script.src = CONFIG.turnstileScript + '?render=explicit';
+        script.async = true;
+        script.setAttribute('data-void-turnstile', '1');
+        script.addEventListener('error', function () {
+          script.setAttribute('data-void-turnstile-failed', '1');
+          fail('blocked');
+        });
+        (doc.head || doc.documentElement).appendChild(script);
+      }
+
+      var waited = 0;
+      timer = setInterval(function () {
+        var api = turnstileApi();
+        if (api) return done(api);
+        waited += LIMITS.challengePollMs;
+        if (waited >= LIMITS.challengeWaitMs) fail('no api');
+      }, LIMITS.challengePollMs);
+    });
+  }
+
+  /* One challenge per panel session, armed on first open and re-armed when it is spent or
+     refused: the token is single-use and short-lived, so it is never minted on page load. */
+  function ensureChallenge() {
+    if (!configured()) return Promise.resolve(false);
+    if (challenge.state === 'ready') return Promise.resolve(true);
+    if (challenge.state === 'pending') {
+      return new Promise(function (resolve) { challengeWaiters.push(resolve); });
+    }
+    challenge.state = 'pending';
+    setStatus(S('verifying'), 'pending');
+    return loadTurnstile()
+      .then(function (api) {
+        /* The armed widget is only useful once the token arrives, so this resolves through the
+           same waiters as the first arm. Returning straight from render() made every re-arm look
+           like a refused check to the caller that asked for it.
+           api.ready() is not called, on purpose: Cloudflare throws "Remove async/defer from the
+           Turnstile api.js script tag before using turnstile.ready()" for an async tag, and this
+           tag has to stay async because it is injected when the panel opens. loadTurnstile()
+           already waits until the object carries render(), which is what ready() would promise. */
+        return new Promise(function (resolve) {
+          challengeWaiters.push(resolve);
+          if (widgetId && api.remove) { try { api.remove(widgetId); } catch (e) {} }
+          widgetId = '';
+          els.turnstile.textContent = '';
+          els.turnstile.hidden = false;
+          widgetId = api.render(els.turnstile, {
+            sitekey: CONFIG.sitekey,
+            /* normal | flexible | compact. 'flex' is not one of them and the widget throws
+               TurnstileError on it; 'flexible' is the responsive width this panel wants. */
+            size: 'flexible',
+            appearance: 'interaction-only',
+            theme: 'dark',
+            callback: function (token) {
+              challenge.state = 'ready';
+              challenge.token = token;
+              els.turnstile.hidden = true;
+              setStatus('', '');
+              drain(true);
+            },
+            'error-callback': function () { failChallenge(); },
+            'expired-callback': function () { challenge.state = 'expired'; challenge.token = ''; },
+            'timeout-callback': function () { challenge.state = 'expired'; challenge.token = ''; }
+          });
+        });
+      })
+      .catch(function () { failChallenge(); });
+  }
+
+  function failChallenge() {
+    challenge.state = 'failed';
+    challenge.token = '';
+    els.turnstile.hidden = true;
+    setStatus('', '');
+    /* Whatever was waiting on the widget stays reachable: Send becomes "Try again" with the
+       same text, so a blocked check never silently discards what was typed. */
+    if (queuedText) {
+      retryText = queuedText;
+      queuedText = '';
+      labelSend();
+    }
+    showNotice(S('noTurnstile'), true);
+    drain(false);
+  }
+
+  function drain(ok) {
+    var waiters = challengeWaiters.splice(0, challengeWaiters.length);
+    for (var i = 0; i < waiters.length; i++) waiters[i](ok);
+    if (ok && queuedText) {
+      var text = queuedText;
+      queuedText = '';
+      submit(text);
+    }
+  }
+
+  function resetChallenge() {
+    challenge = { state: 'idle', token: '' };
+    session = { token: '', expiresAt: 0 };
+    if (global.turnstile && widgetId && global.turnstile.remove) {
+      try { global.turnstile.remove(widgetId); } catch (e) {}
+    }
+    widgetId = '';
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* status line                                                      */
+  /* ---------------------------------------------------------------- */
+
+  function setStatus(text, kind) {
+    els.status.textContent = text || '';
+    els.status.setAttribute('data-state', kind || '');
+    els.status.hidden = !text;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* rendering                                                        */
+  /* ---------------------------------------------------------------- */
+
+  function renderLog() {
+    els.log.textContent = '';
+    var hasTurns = history.length > 0;
+    els.empty.hidden = hasTurns;
+    els.examples.hidden = hasTurns;
+    history.slice(-LIMITS.renderMax).forEach(function (turn) {
+      els.log.appendChild(renderTurn(turn));
+    });
+    scrollToEnd();
+  }
+
+  function renderTurn(turn) {
+    var wrap = doc.createElement('div');
+    wrap.className = 'void-intelligence__turn void-intelligence__turn--' + turn.role;
+    if (turn.state === 'pending') wrap.className += ' void-intelligence__turn--pending';
+    if (turn.state === 'failed' && turn.role === 'assistant') wrap.className += ' void-intelligence__turn--failed';
+    wrap.setAttribute('data-turn', turn.id);
+    var who = doc.createElement('span');
+    who.className = 'void-intelligence__who';
+    who.textContent = turn.role === 'user' ? S('you') : S('assistant');
+    wrap.appendChild(who);
+    var body = doc.createElement('p');
+    body.className = 'void-intelligence__text';
+    body.setAttribute('dir', 'auto');
+    body.textContent = turn.text || '';
+    if (turn.state === 'pending') {
+      var dots = doc.createElement('span');
+      dots.className = 'void-intelligence__dots';
+      dots.setAttribute('aria-hidden', 'true');
+      dots.textContent = ' …';
+      body.appendChild(dots);
+    }
+    wrap.appendChild(body);
+    if (turn.role === 'assistant' && turn.recommendations && turn.recommendations.length) {
+      wrap.appendChild(renderPicks(turn.recommendations));
+    }
+    if (turn.role === 'assistant' && turn.text && turn.state === 'done') {
+      var copy = doc.createElement('button');
+      copy.type = 'button';
+      copy.className = 'void-intelligence__copy';
+      copy.textContent = S('copy');
+      copy.addEventListener('click', function () {
+        copyText(turn.text).then(function (ok) {
+          copy.textContent = ok ? S('copied') : S('unknown');
+          setTimeout(function () { copy.textContent = S('copy'); }, 1600);
+        });
+      });
+      wrap.appendChild(copy);
+    }
+    return wrap;
+  }
+
+  /* Metadata only, with an explicit next step. Nothing here starts audio: playback stays
+     where it already lives, behind the visitor's own choice in the Golden Folder. */
+  function renderPicks(items) {
+    var box = doc.createElement('div');
+    box.className = 'void-intelligence__picks-box';
+    var label = doc.createElement('span');
+    label.className = 'void-intelligence__picks-label';
+    label.textContent = S('picks');
+    box.appendChild(label);
+    var ul = doc.createElement('ul');
+    ul.className = 'void-intelligence__picks';
+    items.slice(0, 6).forEach(function (pick) {
+      if (!pick || typeof pick.id !== 'string' || !pick.id) return;
+      var li = doc.createElement('li');
+      li.className = 'void-intelligence__pick';
+      var t = doc.createElement('span');
+      t.className = 'void-intelligence__pick-title';
+      t.setAttribute('dir', 'auto');
+      t.textContent = (pick.title || pick.id) + (pick.artist ? ' — ' + pick.artist : '');
+      var id = doc.createElement('span');
+      id.className = 'void-intelligence__pick-id';
+      id.textContent = pick.id;
+      li.appendChild(t);
+      li.appendChild(id);
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    return box;
+  }
+
+  /* The log is the only scroller: the head and the composer stay put while a long
+     conversation grows between them. */
+  function scrollToEnd() {
+    els.log.scrollTop = els.log.scrollHeight;
+  }
+
+  function copyText(text) {
+    if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) {
+      return global.navigator.clipboard.writeText(text).then(
+        function () { return true; },
+        function () { return legacyCopy(text); }
+      );
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function legacyCopy(text) {
+    try {
+      var ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      ta.select();
+      var ok = doc.execCommand('copy');
+      doc.body.removeChild(ta);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* transport                                                        */
+  /* ---------------------------------------------------------------- */
+
+  function post(path, body, token, timeoutMs) {
+    if (!global.fetch) return Promise.resolve({ network: true });
+    var controller = typeof global.AbortController === 'function' ? new global.AbortController() : null;
+    var timer = null;
+    var headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    return new Promise(function (resolve) {
+      if (controller) {
+        timer = setTimeout(function () { try { controller.abort(); } catch (e) {} }, timeoutMs || LIMITS.requestMs);
+      }
+      global.fetch(CONFIG.base + path, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+        credentials: 'omit',
+        mode: 'cors',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer'
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          return { status: res.status, data: data || {} };
+        });
+      }).then(resolve, function (err) {
+        resolve({ network: true, timeout: !!(err && err.name === 'AbortError') });
+      }).then(function () {
+        if (timer) clearTimeout(timer);
+      });
+    });
+  }
+
+  function newSession() {
+    return ensureChallenge().then(function (ok) {
+      if (!ok || !challenge.token) return { refused: 'challenge' };
+      return post('/v1/session', { token: challenge.token }, '', LIMITS.sessionMs).then(function (res) {
+        if (res.network) return { refused: 'network' };
+        if (res.status === 403) return { refused: 'origin' };
+        if (res.status === 400 && res.data && res.data.error === 'challenge_failed') {
+          /* Single-use: re-arm the widget and let the caller retry once. */
+          resetChallenge();
+          return ensureChallenge().then(function (again) {
+            return again ? { refused: 'retry' } : { refused: 'challenge' };
+          });
+        }
+        if (res.status !== 200 || !res.data || !res.data.ok || !res.data.token) return { refused: 'unavailable' };
+        challenge.token = '';
+        challenge.state = 'spent';
+        session.token = res.data.token;
+        session.expiresAt = Number(res.data.expires_at) || 0;
+        return { ok: true };
+      });
+    });
+  }
+
+  /* Two seconds of margin, so a turn in flight cannot cross expiry. */
+  function sessionUsable() {
+    return !!session.token && session.expiresAt - 2 > Math.floor(Date.now() / 1000);
+  }
+
+  /* The last few turns only. The reply being written and any refused turn are left out, so
+     the context the model sees is exactly the exchange the visitor can read. */
+  function payload() {
+    var out = [];
+    history.filter(function (turn) { return turn.state === 'done'; })
+      .slice(-LIMITS.historySend)
+      .forEach(function (turn) { out.push({ role: turn.role, content: turn.text }); });
+    if (!out.length || out[out.length - 1].role !== 'user') return null;
+    return { messages: out, lang: lang };
+  }
+
+  function describeError(code, data) {
+    if (code === 'rate_limited') return fill(S('rateLimited'), humanise(data && data.retry_after));
+    if (code === 'capacity_reached') return S('capacity');
+    if (code === 'token_expired' || code === 'unauthorized') return S('expired');
+    if (code === 'provider_failed') return S('providerFailed');
+    if (code === 'provider_timeout') return S('timeout');
+    if (code === 'message_too_long' || code === 'input_too_large' || code === 'too_many_messages') return S('tooLong');
+    if (code === 'challenge_failed') return S('noTurnstile');
+    return S('unknown');
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* conversation                                                     */
+  /* ---------------------------------------------------------------- */
+
+  function grow() {
+    var el = els.input;
+    el.style.height = 'auto';
+    var max = Math.min(168, Math.max(64, Math.floor(global.innerHeight * 0.26)));
+    el.style.height = Math.min(max, Math.max(40, el.scrollHeight)) + 'px';
+  }
+
+  function count() {
+    var left = LIMITS.maxChars - els.input.value.length;
+    els.counter.textContent = left < 200 ? String(Math.max(0, left)) : '';
+  }
+
+  function lastUserText() {
+    for (var i = history.length - 1; i >= 0; i--) {
+      if (history[i].role === 'user') return history[i].text;
+    }
+    return '';
+  }
+
+  function submit(text) {
+    var body = String(text === undefined ? els.input.value : text).replace(/^\s+|\s+$/g, '');
+    if (!body && retryText) body = retryText;
+    if (busy || !body) return;
+    if (body.length > LIMITS.maxChars) { showNotice(S('tooLong'), false); return; }
+    if (!configured()) { showNotice(S('notConfigured'), false); return; }
+    if (global.navigator && global.navigator.onLine === false) { showNotice(S('offline'), true); return; }
+    if (challenge.state !== 'ready' && !challenge.token) {
+      /* The widget is still arming; send again the moment it answers. */
+      queuedText = body;
+      ensureChallenge();
+      setStatus(S('verifying'), 'pending');
+      return;
+    }
+    showNotice('', false);
+    retryText = '';
+    labelSend();
+    busy = true;
+    els.send.disabled = true;
+    els.clear.disabled = true;
+
+    var question = { role: 'user', text: body, state: 'done', id: 'u' + (turnId++) };
+    history.push(question);
+    var reply = { role: 'assistant', text: '', state: 'pending', id: 'a' + (turnId++), recommendations: [], question: question };
+    history.push(reply);
+    if (history.length > LIMITS.historyKeep) history = history.slice(-LIMITS.historyKeep);
+    els.input.value = '';
+    grow();
+    count();
+    renderLog();
+    setStatus(S('thinking'), 'pending');
+    run(reply);
+  }
+
+  function run(reply) {
+    var plan = payload();
+    if (!plan) { finish(reply, S('unknown'), 'retry'); return; }
+    var chain = sessionUsable() ? Promise.resolve({ ok: true }) : newSession();
+    chain.then(function (gate) {
+      if (gate.refused) {
+        if (gate.refused === 'challenge') { finish(reply, S('noTurnstile'), 'challenge'); return; }
+        if (gate.refused === 'network') { finish(reply, S('offline'), 'offline'); return; }
+        if (gate.refused === 'retry') { runAgain(reply); return; }
+        finish(reply, S('unknown'), 'retry');
+        return;
+      }
+      return post('/v1/complete', plan, session.token, LIMITS.requestMs).then(function (res) {
+        if (res.network) {
+          finish(reply, res.timeout ? S('timeout') : S('offline'), res.timeout ? 'retry' : 'offline');
+          return;
+        }
+        var code = res.data && res.data.error;
+        if (res.status === 401 && code === 'token_expired') {
+          session = { token: '', expiresAt: 0 };
+          runAgain(reply);
+          return;
+        }
+        if (res.status === 401) session = { token: '', expiresAt: 0 };
+        if (res.status === 429 || res.status >= 400 || !res.data || !res.data.ok) {
+          finish(reply, describeError(code || 'http_' + res.status, res.data), res.status === 429 ? 'wait' : 'retry');
+          return;
+        }
+        reply.text = String(res.data.reply || '');
+        reply.recommendations = Array.isArray(res.data.recommendations) ? res.data.recommendations.slice(0, 6) : [];
+        reply.state = 'done';
+        if (res.data.session && res.data.session.expires_at) {
+          session.expiresAt = Number(res.data.session.expires_at) || session.expiresAt;
+        }
+        finish(reply, '', '');
+      });
+    }).catch(function () {
+      finish(reply, S('unknown'), 'retry');
+    });
+  }
+
+  /* One automatic retry per turn, for a spent session or a spent challenge only. */
+  function runAgain(reply) {
+    if (reply.retried) { finish(reply, S('unknown'), 'retry'); return; }
+    reply.retried = true;
+    run(reply);
+  }
+
+  function finish(reply, message, kind) {
+    if (reply.state === 'pending') {
+      reply.state = 'failed';
+      reply.text = message;
+      /* A refused question leaves the model context with its reply, so pressing Try again asks
+         it once instead of twice. The bubble stays in the log because the visitor still needs to
+         see what was lost, and the class is kept off so only the reply reads as the failure. */
+      if (reply.question) reply.question.state = 'failed';
+    }
+    busy = false;
+    els.clear.disabled = false;
+    setStatus('', '');
+    if (kind === 'retry' || kind === 'wait') {
+      retryText = lastUserText();
+      resetChallenge();
+    }
+    if (kind === 'offline') showNotice(message, true);
+    els.send.disabled = false;
+    labelSend();
+    renderLog();
+    focusSoft(els.input);
+  }
+
+  els.send.addEventListener('click', function () { submit(); });
+  els.input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      submit();
+    }
+  });
+  els.input.addEventListener('input', function () {
+    /* maxlength only guards typed characters; a paste through autofill or an extension can
+       exceed it, and the server refuses the message outright. */
+    if (els.input.value.length > LIMITS.maxChars) els.input.value = els.input.value.slice(0, LIMITS.maxChars);
+    if (retryText) { retryText = ''; labelSend(); }
+    grow();
+    count();
+  });
+
+  els.clear.addEventListener('click', function () {
+    history = [];
+    retryText = '';
+    queuedText = '';
+    resetChallenge();
+    showNotice('', false);
+    labelSend();
+    renderLog();
+    setStatus(S('cleared'), 'idle');
+    setTimeout(function () { if (els.status.textContent === S('cleared')) setStatus('', ''); }, 1800);
+    focusSoft(els.input);
+  });
+
+  /* The page's own Golden Folder API is the target, not the rail button: the rail is
+     reveal-gated and can be collapsed while this panel is open, and a synthetic click on a
+     hidden control does nothing. VoidGolden.open() shows the same window the mark shows and
+     starts no audio. The click is kept only as a fallback for an older page. */
+  els.folder.addEventListener('click', function () {
+    var modal = doc.getElementById('void-golden-modal');
+    var golden = global.VoidGolden;
+    var opened = false;
+    if (golden && typeof golden.open === 'function') {
+      try { golden.open(); opened = !modal || modal.open; } catch (e) { opened = false; }
+    }
+    if (!opened) {
+      var link = doc.getElementById('void-golden-folder');
+      if (link && !link.disabled) { try { link.click(); opened = !modal || modal.open; } catch (e) { opened = false; } }
+    }
+    if (!opened) { setStatus(S('folderBusy'), 'idle'); return; }
+    /* Two stacked windows read as one broken window, so the assistant steps aside. */
+    close(false);
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* keyboard: while this panel is open the player's shortcuts stop   */
+  /* ---------------------------------------------------------------- */
+
+  global.addEventListener('keydown', function (e) {
+    if (!dialog.open || covered()) return;
+    if (e.defaultPrevented) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    var typing = doc.activeElement === els.input || doc.activeElement === els.counter;
+    /* Nothing typed here may reach the transport keys behind the panel, and a remote
+       sends Space as often as Enter. */
+    if (!typing && (PLAYER_KEYS[e.key] || e.key === ' ' || e.key === 'Spacebar')) e.stopPropagation();
+  }, true);
+
+  /* A closed panel holds nothing: no transcript survives the tab, and a hidden surface
+     never keeps a request running. */
+  global.addEventListener('pagehide', function () {
+    history = [];
+    session = { token: '', expiresAt: 0 };
+    challenge = { state: 'idle', token: '' };
+    retryText = '';
+    queuedText = '';
+  });
+
+  paintStatic();
+
+  global.VoidIntelligence = {
+    open: open,
+    close: close,
+    configured: configured,
+    lang: function () { return lang; },
+    setLang: function (next) {
+      if (!STR[next]) return false;
+      lang = next;
+      paintStatic();
+      return true;
+    },
+    history: function () { return history.slice(); },
+    clear: function () { history = []; renderLog(); },
+    base: function () { return CONFIG.base; }
+  };
+})(typeof window !== 'undefined' ? window : globalThis, document);

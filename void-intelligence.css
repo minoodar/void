@@ -1,0 +1,505 @@
+/* Void — Intelligence panel.
+   Opened from the triangle in the left rail. Same glass identity as the destinations menu
+   and the Support panel, so the assistant reads as part of Void rather than a widget pasted
+   over it: shared --vg-* tokens when the page defines them, local fallbacks when it does not.
+
+   Self-contained on purpose (the destinations stylesheet follows the same rule): it never
+   depends on another panel's CSS. Opacity-only entrance, because a transform on a top-layer
+   dialog can offset hit-testing while the animation is in flight.
+
+   Layout: the log is the only scroller. The head, the composer and the footnote are flex
+   siblings outside it, so a long conversation never pushes the send button out of reach and
+   a short one never leaves it floating. overscroll-behavior: contain stops a scroll at the
+   end of the log from dragging the galaxy behind the panel.
+
+   Direction comes from the dir attribute the script sets on the dialog from the page
+   language, so Persian lays out right-to-left without a separate stylesheet. Asymmetric
+   spacing is avoided in favour of symmetric padding, which keeps both directions correct on
+   engines without logical-property support. */
+
+#void-intelligence,
+#void-intelligence *,
+#void-intelligence *::before,
+#void-intelligence *::after { box-sizing: border-box; }
+
+#void-intelligence {
+  --vi-gold: 251, 191, 36;
+  --vi-silver: 235, 240, 245;
+  --vi-line: var(--vg-line, rgba(255, 255, 255, .14));
+  --vi-edge: var(--vg-edge, rgba(255, 255, 255, .16));
+  --vi-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Plain value first, modern function second: an engine that cannot parse min(), max() or
+     dvh drops the later declaration and keeps a usable window instead of losing the rule. */
+  width: calc(100vw - 20px);
+  width: min(560px, calc(100vw - 20px));
+  height: 74vh;
+  height: min(74dvh, 640px);
+  max-height: 640px;
+  min-height: 300px;
+  margin: auto;
+  padding: 0;
+  /* Defensive, not load-bearing: a top-layer window whose ancestor is click-through
+     would inherit the refusal and become unclosable. */
+  pointer-events: auto;
+  border: 1px solid var(--vi-line);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02) 26%, rgba(255, 255, 255, 0) 55%),
+    linear-gradient(180deg, rgba(9, 12, 18, .965) 0%, rgba(5, 7, 12, .975) 100%);
+  box-shadow: inset 0 1px 0 var(--vi-edge), 0 30px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .18);
+  color: rgba(250, 252, 255, .96);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  overflow: hidden;
+  font: 13px/1.55 var(--vi-font);
+}
+#void-intelligence[dir="rtl"] { font-family: "Vazirmatn", "Segoe UI", Tahoma, Arial, sans-serif; }
+#void-intelligence[open] { display: flex; animation: viIn .24s cubic-bezier(.22, 1, .36, 1); }
+#void-intelligence::backdrop { background: rgba(2, 3, 8, .62); }
+@keyframes viIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html:not(.void-lowfx) #void-intelligence {
+    -webkit-backdrop-filter: blur(var(--vg-blur, 12px)) saturate(var(--vg-saturation, 125%));
+    backdrop-filter: blur(var(--vg-blur, 12px)) saturate(var(--vg-saturation, 125%));
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  #void-intelligence { background: linear-gradient(180deg, rgba(9, 12, 18, .985), rgba(5, 7, 12, .99)); }
+  #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
+}
+/* Low FX turns the blur off page-wide, so this window raises its own opacity instead of
+   letting the galaxy read through the text. */
+html.void-lowfx #void-intelligence { background: linear-gradient(180deg, rgba(9, 12, 18, .985), rgba(5, 7, 12, .99)); }
+html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
+
+.void-intelligence__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  padding: 16px 16px 15px;
+  padding-bottom: max(13px, calc(env(safe-area-inset-bottom, 0px) + 10px));
+}
+
+/* head ------------------------------------------------------------- */
+
+.void-intelligence__head { display: flex; align-items: flex-start; gap: 10px; }
+.void-intelligence__titles { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.void-intelligence__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .015em;
+  color: rgba(250, 252, 255, .97);
+}
+.void-intelligence__title::before {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  margin-right: 9px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .85), rgba(var(--vi-gold), .22));
+  vertical-align: -1px;
+}
+#void-intelligence[dir="rtl"] .void-intelligence__title::before { margin-right: 0; margin-left: 9px; }
+.void-intelligence__hint {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: rgba(var(--vi-silver), .52);
+}
+.void-intelligence__head-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+
+.void-intelligence__close,
+.void-intelligence__clear {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .72);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__close {
+  width: 30px;
+  height: 30px;
+  font: 18px/1 var(--vi-font);
+}
+.void-intelligence__clear {
+  width: 30px;
+  height: 30px;
+  font-size: 15px;
+}
+.void-intelligence__close:hover,
+.void-intelligence__clear:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__close:focus-visible,
+.void-intelligence__clear:focus-visible,
+.void-intelligence__send:focus-visible,
+.void-intelligence__example:focus-visible,
+.void-intelligence__folder:focus-visible,
+.void-intelligence__copy:focus-visible,
+.void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
+.void-intelligence__clear:disabled { opacity: .38; cursor: default; }
+
+/* empty state ------------------------------------------------------ */
+
+.void-intelligence__empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 2px 2px;
+}
+.void-intelligence__empty-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgba(var(--vi-silver), .68);
+}
+.void-intelligence__examples { display: flex; flex-wrap: wrap; gap: 7px; }
+.void-intelligence__example {
+  padding: 7px 11px;
+  border: 1px solid rgba(var(--vi-silver), .13);
+  border-radius: 999px;
+  background: rgba(2, 4, 8, .42);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
+  color: rgba(250, 252, 255, .88);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: start;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.void-intelligence__example:hover {
+  border-color: rgba(var(--vi-gold), .42);
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .13), rgba(var(--vi-gold), .05));
+  color: rgba(255, 255, 255, .97);
+}
+
+/* the log ---------------------------------------------------------- */
+
+.void-intelligence__log {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* The scroller runs the full width of the panel so its bar does not sit inside the text
+     column; the turns carry the inset themselves. */
+  margin: 0 -6px;
+  padding: 2px 14px 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--vi-silver), .30) rgba(var(--vi-silver), .05);
+}
+.void-intelligence__log::-webkit-scrollbar { width: 6px; }
+.void-intelligence__log::-webkit-scrollbar-track { border-radius: 999px; background: rgba(var(--vi-silver), .05); }
+.void-intelligence__log::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(var(--vi-silver), .28); }
+
+.void-intelligence__turn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: none;
+  max-width: 94%;
+  max-width: min(94%, 470px);
+}
+.void-intelligence__turn--user { align-self: flex-end; align-items: flex-end; }
+.void-intelligence__turn--assistant { align-self: flex-start; align-items: flex-start; }
+.void-intelligence__who {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: rgba(var(--vi-silver), .42);
+}
+.void-intelligence__turn--assistant .void-intelligence__who { color: rgba(var(--vi-gold), .62); }
+.void-intelligence__text {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(var(--vi-silver), .10);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .045);
+  font-size: 13px;
+  line-height: 1.62;
+  color: rgba(250, 252, 255, .95);
+  /* The model answers in Markdown-ish plain text: keep its line breaks, and let an
+     unbroken run of characters wrap instead of widening the panel. */
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.void-intelligence__turn--user .void-intelligence__text {
+  border-color: rgba(var(--vi-gold), .26);
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .13), rgba(var(--vi-gold), .05));
+}
+.void-intelligence__turn--failed .void-intelligence__text {
+  border-color: rgba(224, 122, 95, .40);
+  background: rgba(224, 122, 95, .10);
+  color: rgba(255, 228, 218, .92);
+}
+.void-intelligence__turn--pending .void-intelligence__text { color: rgba(var(--vi-silver), .72); }
+.void-intelligence__dots { opacity: .6; }
+html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots {
+  animation: viPulse 1.5s ease-in-out infinite;
+}
+@keyframes viPulse {
+  0%, 100% { opacity: .28; }
+  50%      { opacity: .85; }
+}
+.void-intelligence__copy {
+  margin-top: 2px;
+  padding: 3px 8px;
+  border: 1px solid rgba(var(--vi-silver), .13);
+  border-radius: 8px;
+  background: none;
+  color: rgba(var(--vi-silver), .55);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: .04em;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__copy:hover { color: rgba(250, 252, 255, .92); border-color: rgba(var(--vi-gold), .38); }
+
+/* catalogue picks -------------------------------------------------- */
+
+/* Metadata only. A pick is evidence that the recommendation is a real Void track, not a
+   control that starts audio — the pointer stays a reader, and the Golden Folder button in
+   the composer is the one action that changes what is playing. */
+.void-intelligence__picks-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 9px 11px;
+  border: 1px dashed rgba(var(--vi-gold), .30);
+  border-radius: 12px;
+  background: rgba(var(--vi-gold), .05);
+}
+.void-intelligence__picks-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: rgba(var(--vi-gold), .70);
+}
+.void-intelligence__picks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.void-intelligence__pick {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.void-intelligence__pick-title { min-width: 0; color: rgba(250, 252, 255, .95); overflow-wrap: break-word; overflow-wrap: anywhere; }
+.void-intelligence__pick-id {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  letter-spacing: .02em;
+  color: rgba(var(--vi-silver), .40);
+}
+
+/* notice and status ------------------------------------------------ */
+
+.void-intelligence__notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid rgba(224, 122, 95, .34);
+  border-radius: 12px;
+  background: rgba(224, 122, 95, .09);
+}
+.void-intelligence__notice-text {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(255, 232, 224, .92);
+}
+.void-intelligence__notice-retry {
+  flex: none;
+  padding: 5px 11px;
+  border: 1px solid rgba(var(--vi-gold), .40);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .16), rgba(var(--vi-gold), .06));
+  color: rgba(255, 240, 210, .96);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.void-intelligence__status {
+  /* Announced politely: the script keeps it as the status region's live text. */
+  min-height: 15px;
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  color: rgba(var(--vi-silver), .55);
+}
+.void-intelligence__status[data-state="pending"] { color: rgba(var(--vi-gold), .75); }
+.void-intelligence__turnstile { display: flex; justify-content: center; }
+
+/* composer --------------------------------------------------------- */
+
+.void-intelligence__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+  padding-top: 2px;
+  border-top: 1px solid rgba(var(--vi-silver), .09);
+}
+.void-intelligence__input {
+  display: block;
+  width: 100%;
+  min-height: 58px;
+  max-height: 168px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 13px;
+  background: rgba(2, 4, 8, .55);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .40);
+  color: rgba(250, 252, 255, .96);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-appearance: none; appearance: none;
+}
+.void-intelligence__input::placeholder { color: rgba(var(--vi-silver), .40); }
+/* A text field is the one control that should show focus however it received it, and this
+   keeps a real ring on engines without :focus-visible instead of removing the outline. */
+.void-intelligence__input:focus {
+  border-color: rgba(var(--vi-gold), .48);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .40), 0 0 0 3px rgba(var(--vi-gold), .12);
+  outline: none;
+}
+.void-intelligence__input:disabled { opacity: .5; cursor: default; }
+.void-intelligence__actions { display: flex; align-items: center; gap: 8px; }
+.void-intelligence__count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: rgba(224, 150, 120, .85);
+}
+.void-intelligence__folder {
+  padding: 7px 12px;
+  border: 1px solid rgba(var(--vi-silver), .13);
+  border-radius: 999px;
+  background: rgba(2, 4, 8, .40);
+  color: rgba(var(--vi-silver), .70);
+  font: inherit;
+  font-size: 11px;
+  text-align: start;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.void-intelligence__folder:hover {
+  color: rgba(250, 252, 255, .95);
+  border-color: rgba(var(--vi-gold), .38);
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .12), rgba(var(--vi-gold), .04));
+}
+.void-intelligence__folder[hidden] { display: none; }
+.void-intelligence__send {
+  flex: none;
+  min-width: 78px;
+  padding: 8px 16px;
+  border: 1px solid rgba(var(--vi-gold), .48);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .24), rgba(var(--vi-gold), .09));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+  color: rgba(255, 243, 214, .98);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .18s ease, border-color .18s ease, opacity .18s ease;
+}
+.void-intelligence__send:hover { border-color: rgba(var(--vi-gold), .70); background: linear-gradient(180deg, rgba(var(--vi-gold), .34), rgba(var(--vi-gold), .13)); }
+.void-intelligence__send:active { background: rgba(var(--vi-gold), .20); }
+.void-intelligence__send:disabled { opacity: .45; cursor: default; }
+
+.void-intelligence__footnote {
+  flex: none;
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.5;
+  letter-spacing: .02em;
+  color: rgba(var(--vi-silver), .38);
+}
+.void-intelligence__footnote[hidden] { display: none; }
+
+/* Sizes ------------------------------------------------------------ */
+
+/* A phone gets the whole width: the panel has room for a two-column conversation there, and
+   a chat that reads like a note is a chat with a scrollbar inside a scrollbar. */
+@media (max-width: 600px) {
+  #void-intelligence {
+    width: calc(100vw - 14px);
+    height: 86vh;
+    height: min(86dvh, 620px);
+    max-height: 620px;
+    min-height: 260px;
+    border-radius: 16px;
+  }
+  .void-intelligence__panel { padding: 14px 13px 13px; padding-bottom: max(11px, calc(env(safe-area-inset-bottom, 0px) + 9px)); gap: 9px; }
+  .void-intelligence__log { padding: 2px 11px 4px; }
+  .void-intelligence__turn { max-width: 97%; }
+  .void-intelligence__hint { font-size: 10px; }
+}
+@media (max-width: 380px) {
+  .void-intelligence__folder { display: none; }
+  .void-intelligence__send { min-width: 68px; }
+}
+@media (max-height: 600px) {
+  #void-intelligence { height: 92vh; height: min(92dvh, 560px); max-height: 560px; }
+  .void-intelligence__hint { display: none; }
+  .void-intelligence__footnote { display: none; }
+}
+@media (min-width: 900px) and (min-height: 640px) {
+  #void-intelligence { width: 600px; width: min(600px, 60vw); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #void-intelligence[open] { animation: none; }
+  .void-intelligence__close, .void-intelligence__clear, .void-intelligence__example,
+  .void-intelligence__folder, .void-intelligence__send, .void-intelligence__copy { transition: none; }
+  .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
+}

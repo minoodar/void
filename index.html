@@ -42,7 +42,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="void-music.css?v=20261202a">
+  <link rel="stylesheet" href="void-music.css?v=20261207a">
   <link rel="stylesheet" href="void-letters.css?v=20261109">
   <link rel="stylesheet" href="void-admin.css?v=20261127">
   <link rel="stylesheet" href="void-tv.css?v=20261108">
@@ -860,6 +860,9 @@
   <link rel="stylesheet" href="void-source-divides.css?v=20261115">
   <link rel="stylesheet" href="void-support.css?v=20261115">
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
+  <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
+       retiring the assistant is three tags and one dialog rather than a surgery. -->
+  <link rel="stylesheet" href="void-intelligence.css?v=20261207a">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -867,7 +870,7 @@
   <nav id="void-topnav" class="void-topnav void-topnav--rail" aria-label="Site navigation">
     <ul class="void-topnav__rail" aria-label="Golden Folder and project links">
       <li><button id="void-golden-folder" class="void-topnav__link void-topnav__link--action void-topnav__icon" type="button" aria-busy="false" aria-haspopup="dialog" aria-expanded="false" aria-label="Golden Folder" title="Golden Folder"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7.4"/></svg></button></li>
-      <li><button id="void-topnav-intelligence" class="void-topnav__link void-topnav__icon" type="button" aria-disabled="true" aria-label="Void Intelligence — coming soon" title="Void Intelligence — coming soon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4.7 19.7 18.5H4.3Z"/></svg></button></li>
+      <li><button id="void-topnav-intelligence" class="void-topnav__link void-topnav__icon" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Void Intelligence" title="Void Intelligence"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4.7 19.7 18.5H4.3Z"/></svg></button></li>
       <li><button id="void-topnav-creator" class="void-topnav__link void-topnav__link--action void-topnav__icon" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Creator and destinations" title="Creator and destinations"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.9" y="4.9" width="14.2" height="14.2" rx="1.4"/></svg></button></li>
     </ul>
   </nav>
@@ -919,6 +922,58 @@
         </li>
       </ul>
       <p class="void-destinations__note">The store opens in a new tab as its own website, with its own catalogue and checkout.</p>
+    </div>
+  </dialog>
+
+  <!-- Void Intelligence. The triangle rail mark above opens this window: a music and
+       songwriting assistant, not a general chatbot. The persona and every guardrail live on
+       the Worker (worker/intelligence), which refuses a client-supplied system prompt; this
+       markup is only a conversation surface. void-intelligence.js carries the live Worker host
+       and the public Turnstile sitekey; the Worker already answers ready on /health and admits
+       this hostname, but the human check itself only solves once the page is served from
+       minoodar.github.io, because the widget is hostname-locked there. No microphone, no
+       speech, no autoplay and no stored transcript: the conversation
+       lives in this tab's memory and holds only the last few turns when it sends. The
+       recommendation list is rendered from ids the server matched against the live Golden
+       Folder catalogue, never from ids invented here, and the folder button activates the
+       existing #void-golden-folder control rather than starting audio. Like the destinations
+       window, this is a direct child of <body> and is named in the two void-music.css
+       allowlists and in the player's sweep so Music Mode neither fades it out nor sweeps it
+       away. -->
+  <dialog id="void-intelligence" aria-labelledby="void-intelligence-title">
+    <div class="void-intelligence__panel">
+      <div class="void-intelligence__head">
+        <div class="void-intelligence__titles">
+          <h2 id="void-intelligence-title" class="void-intelligence__title">Void Intelligence</h2>
+          <p class="void-intelligence__hint">Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do</p>
+        </div>
+        <div class="void-intelligence__head-actions">
+          <button class="void-intelligence__clear" type="button" title="New conversation" aria-label="Start a new conversation">&#8635;</button>
+          <button class="void-intelligence__close" type="button" aria-label="Close assistant">&#215;</button>
+        </div>
+      </div>
+      <div class="void-intelligence__empty">
+        <p class="void-intelligence__empty-text">Ask about music, or bring a lyric to work on.</p>
+        <div class="void-intelligence__examples"></div>
+      </div>
+      <div class="void-intelligence__log" role="log" aria-live="polite" aria-relevant="additions"></div>
+      <div class="void-intelligence__notice" hidden>
+        <p class="void-intelligence__notice-text"></p>
+        <button class="void-intelligence__notice-retry" type="button">Try again</button>
+      </div>
+      <div class="void-intelligence__turnstile" hidden></div>
+      <p class="void-intelligence__status" role="status" aria-live="polite" hidden></p>
+      <div class="void-intelligence__composer">
+        <textarea class="void-intelligence__input" rows="2" dir="auto" maxlength="1800"
+                  aria-label="Message for Void Intelligence"
+                  placeholder="Describe a mood, a song, a line that is not landing…"></textarea>
+        <div class="void-intelligence__actions">
+          <span class="void-intelligence__count" aria-hidden="true"></span>
+          <button class="void-intelligence__folder" type="button" aria-haspopup="dialog">Open the Golden Folder</button>
+          <button class="void-intelligence__send" type="button">Send</button>
+        </div>
+      </div>
+      <p class="void-intelligence__footnote">No microphone. No autoplay. This conversation stays in this tab.</p>
     </div>
   </dialog>
 
@@ -980,7 +1035,7 @@
 
   <button id="void-reopen" type="button" hidden>Open music</button>
 
-  <script src="void-music.js?v=20261202a"></script>
+  <script src="void-music.js?v=20261207a"></script>
   <script src="void-music-viz.js?v=20261123a"></script>
   <script>
     (function () {
@@ -1834,6 +1889,12 @@
        while it is open. Loaded after void-support.js so the Support row this module
        renders is bound by the panel that owns it. No payment logic lives here. -->
   <script src="void-destinations.js?v=20261204c" defer></script>
+  <!-- Void Intelligence: awakens the triangle above and binds the window after it. Nothing
+       is fetched on page load — the Turnstile widget is armed when the panel first opens and
+       the model is called only when the visitor presses send. It owns no audio, no queue and
+       no player state, and stores nothing: a reload, a tab close or pagehide ends the
+       conversation. Retire the feature by deleting these two tags and the dialog. -->
+  <script src="void-intelligence.js?v=20261208a" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
