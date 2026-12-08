@@ -51,7 +51,7 @@ What the 129 prove, in the categories that matter:
   `new Audio`, `HTMLMediaElement.play` and `mediaDevices.getUserMedia/getDisplayMedia` were all
   instrumented: an entire armed conversation wrote nothing, played nothing, opened no iframe.
   A reload leaves no conversation and no open panel.
-- **Refusals are sentences, not leaks.** 429 → "Too many requests … try again in 2 min";
+- **Refusals are sentences, not leaks.** 429 → `Too many requests. Try again in 2 min.`;
   provider 502 → exactly the shipped string, with no status, error code, hostname or exception
   text; an over-length message is blocked client-side before it can be refused.
 - **Context is bounded and honest.** The last turns only are sent; a refused exchange is asked
@@ -213,3 +213,49 @@ and real artist names. No track id was invented in any turn. Offline suite after
   tested against a stubbed fetch, so this is the first time the path ran for real.
 - Dashboard-side only, unchanged by this release: the Turnstile widget stays Non-Interactive, and
   `TURNSTILE_ENABLED = "1"` plus a redeploy would require it again at any time.
+
+## Live-site verification — 2026-12-08, after the merge
+
+Everything below was measured in real Chrome against `https://minoodar.github.io/void/index.html`
+with no stubs, no local server and no patching, from the shipped Pages bytes (md5 equal to the
+`3dd2923` blobs) against the live Worker `6a1b2fa8`. Probes: `_tmp/live/prod-verify{1,2,3,4}.mjs`,
+screenshots `_tmp/live/shots/`. The visitor counter was blocked and `DNT: 1` was sent.
+
+**The release promise, on the live site.** Opening the panel through the real journey (press the
+discovery disc → the tool rail reveals → press the triangle) produced **zero** requests to
+`challenges.cloudflare.com`, **zero** injected Cloudflare script tags, **zero** iframes in the dialog,
+and one tokenless `POST /v1/session` — in Latin script and again with `navigator.language` forced to
+`fa-IR`. A typed English message and a typed Persian message each returned a **real model answer**, the
+Persian one rendered RTL with its ZWNJ intact.
+
+**Retry, proven as an event.** With `token_expired` (401) injected into exactly one `/v1/complete`, the
+panel re-minted the session — the `/v1/session` POST count rose by one — and **answered the same turn
+without a second press**, 3 of 3 attempts. The message that got answered was the one typed, asserted
+against the rendered user bubble rather than the request payload.
+
+**Error states.** A rapid second send produced the shipped ceiling sentence verbatim,
+`Too many requests. Try again in 2 min.`, alongside a working "Try again" affordance, with no `tokens`,
+`sitekey`, `provider`, `neurons`, `hmac` or `vi1.` anywhere in the dialog's visible text or attributes.
+
+**Nothing else moved.** Music mode still entered on load with its audio element silent and paused and no
+`AudioContext`; the podcast window stayed closed; the sky canvas and the aperture host stayed as shipped;
+the Golden Folder button still opened its modal. Console errors and page exceptions: **none captured**. At
+390×844 loaded at phone size the dialog fits the viewport, the composer stays reachable, nothing overflows
+sideways, and the log keeps `overscroll-behavior: contain`.
+
+**Not proven here, and why.**
+
+- The 20 KB / 16-message body ceiling: this host's TLS connection to `workers.dev` resets before a 21 KB
+  body finishes uploading (identical before the merge as after). The limit is covered offline and is
+  server-side, so this is a missing receipt, not an open door.
+- Some legs of the live pass were inconclusive on **transport**, not behaviour: session mints measured
+  159–808 ms (median 238 ms) with roughly one in six ending in `ECONNRESET` after ~19 s, and one turn
+  showed "The model took too long." while a neighbouring direct call answered in 1.1 s. `curl` reached
+  `/health` four times in a row minutes later. An intermittent reset from this machine is not a product
+  verdict.
+- After the merge, `/health` still reads `challenge: "disabled"`, a tokenless `/v1/session` from the
+  GitHub-Pages origin still returns 200 in a few hundred ms, and the letters Worker's `/tracks`,
+  `/letters/count`, `/letters/quota`, `/visitors/stats` and `/site/updates` still answer 200 — the
+  neighbours are unaffected. (`/visitors/hit` is POST-only; a GET 404 there is correct.)
+- **`catalog_available: false` remains open**, now seen on further live turns, so folder recommendations
+  do nothing in production yet. It fails soft and spends nothing.
