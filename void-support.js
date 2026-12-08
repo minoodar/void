@@ -1,19 +1,24 @@
 /* Void — Support panel.
-   The triangular rail mark opens a compact glass window with three methods:
-   Donito (the original payment URL, unchanged) and two BEP20 crypto options
-   that share one deposit address. QR codes are generated locally by the
-   vendored encoder (void-qr.js) as crisp white-on-black vectors; nothing here
-   touches the player, the galaxy, the letters system or any backend. The
-   dialog mounts inside #void-music-root while Music Mode is active so the
-   player's stray-element sweep never hides it (same home as the letter
-   composer); when the player is closed it mounts on body, where no sweep runs. */
+   Opens from the Support row in the destinations window. Three methods:
+   Donito (Iranian Rial, unchanged), BTC + USDT combined on BNB Smart Chain
+   (BEP20, both tokens share one deposit address), and native Bitcoin on the
+   Bitcoin network (Native SegWit bech32 — bc1q…, not Legacy). QR codes are
+   generated locally by the vendored encoder (void-qr.js) as crisp white-on-
+   black vectors, one per address; nothing here touches the player, the
+   galaxy, the letters system or any backend. The dialog mounts inside
+   #void-music-root while Music Mode is active so the player's stray-element
+   sweep never hides it (same home as the letter composer); when the player is
+   closed it mounts on body, where no sweep runs. */
 (function () {
   'use strict';
 
-  var ADDRESS = '0x3C9e8a1Ae29755154516695683d82e5e02589346';
   var DONITO_URL = 'https://donito.me/u-b8wjr';
-  var NETWORK = 'BNB Smart Chain (BEP20)';
-  var WARNING = 'Only send this asset through BNB Smart Chain (BEP20). Deposits through other networks may result in permanent loss of funds.';
+
+  /* BEP20_ADDRESS accepts both BTC and USDT as pegged tokens on BNB Smart Chain.
+     BTC_NATIVE_ADDRESS is for native Bitcoin only — Native SegWit (bech32, P2WPKH).
+     bc1q is Bech32 encoding, not Legacy format (Legacy addresses begin with "1"). */
+  var BEP20_ADDRESS = '0x3C9e8a1Ae29755154516695683d82e5e02589346';
+  var BTC_NATIVE_ADDRESS = 'bc1q7zvey8nc9285l3c59dj2vcr425m58pkcd2vxem';
 
   var icon = document.getElementById('void-topnav-support');
   if (!icon) return;
@@ -24,6 +29,8 @@
     donito: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19.6C7.2 15.7 4.6 12.9 4.6 9.9c0-2.2 1.7-3.9 3.9-3.9 1.5 0 2.8.8 3.5 2 .7-1.2 2-2 3.5-2 2.2 0 3.9 1.7 3.9 3.9 0 3-2.6 5.8-7.4 9.7Z"/></svg>',
     btc: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.6 6.2v11.6M9.6 6.2h3.6a2.9 2.9 0 0 1 0 5.8H9.6M9.6 12h4a2.9 2.9 0 0 1 0 5.8H9.6M11.2 4.4v1.8M11.2 17.8v1.8M13.6 4.4v1.8M13.6 17.8v1.8"/></svg>',
     usdt: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.4 6.4h9.2M12 6.4v11.4M8.6 11.2h6.8"/></svg>',
+    /* Combined BTC + USDT mark: the BEP20 hexagon enclosing both glyph strokes. */
+    bep20: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6l7.4 4.2v8.4L12 20.4l-7.4-4.2V7.8Z"/><path d="M9.8 6.8v10.4M9.8 6.8h2.6a2.2 2.2 0 0 1 0 4.4H9.8M9.8 11.2h3a2.2 2.2 0 0 1 0 4.4H9.8M7.2 7.6h5M9.7 7.6v8"/></svg>',
     network: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6l7.4 4.2v8.4L12 20.4l-7.4-4.2V7.8Z"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.4" y="8.4" width="10.2" height="10.2" rx="2"/><path d="M5.4 15.6V7.4a2 2 0 0 1 2-2h8.2"/></svg>',
     copied: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 12.5l4 4 9-9.5"/></svg>',
@@ -33,15 +40,33 @@
 
   var METHODS = [
     { key: 'donito', name: 'Donito', sub: 'Rial · Online', asset: 'Donito', mark: 'donito' },
-    { key: 'btc', name: 'Bitcoin', sub: 'BEP20', asset: 'Bitcoin (BTC)', mark: 'btc' },
-    { key: 'usdt', name: 'Tether', sub: 'BEP20', asset: 'Tether (USDT)', mark: 'usdt' }
+    {
+      key: 'bep20',
+      name: 'BTC + USDT',
+      sub: 'BEP20',
+      asset: 'Bitcoin and Tether (BNB Smart Chain)',
+      mark: 'bep20',
+      address: BEP20_ADDRESS,
+      network: 'BNB Smart Chain (BEP20)',
+      warning: 'Send only BTC or USDT through BNB Smart Chain (BEP20) to this address. Deposits on other networks — including native Bitcoin and Tron — may be permanently unrecoverable.'
+    },
+    {
+      key: 'btcNative',
+      name: 'Bitcoin (BTC)',
+      sub: 'Native SegWit',
+      asset: 'Bitcoin (BTC)',
+      mark: 'btc',
+      address: BTC_NATIVE_ADDRESS,
+      network: 'Bitcoin network (Native SegWit · bech32)',
+      warning: 'Send only native Bitcoin (BTC) over the Bitcoin network to this address. The bc1q… format is Native SegWit (Bech32); BTC sent via any other network or token standard cannot be recovered.'
+    }
   ];
 
   var dialog = null, panel = null, detail = null, srStatus = null, closeBtn = null;
   var methodBtns = [];
   var selected = 'donito';
   var built = false;
-  var qrMarkup = '';
+  var qrCache = {};
   var copyTimer = 0;
 
   function mk(tag, cls, text) {
@@ -64,14 +89,14 @@
     return 0;
   }
 
-  /* One QR for the shared address: white modules on a black field with a
+  /* One QR per address: white modules on a black field with a
      four-module quiet zone, drawn as a single vector path so it stays crisp at
      any size. The gold frame sits outside the quiet zone and never overlaps a
-     module. Both assets render their own copy under their own label. */
-  function buildQr() {
-    if (qrMarkup) return qrMarkup;
+     module. Each crypto method renders its own QR for its own address. */
+  function buildQr(address) {
+    if (qrCache[address]) return qrCache[address];
     var q = window.qrcode(0, 'M');
-    q.addData(ADDRESS, 'Byte');
+    q.addData(address, 'Byte');
     q.make();
     var n = q.getModuleCount(), quiet = 4, size = n + quiet * 2, path = '';
     for (var r = 0; r < n; r++) {
@@ -79,10 +104,10 @@
         if (q.isDark(r, c)) path += 'M' + (c + quiet) + ' ' + (r + quiet) + 'h1v1h-1z';
       }
     }
-    qrMarkup = '<svg viewBox="0 0 ' + size + ' ' + size + '" role="img" aria-hidden="true" focusable="false">' +
+    qrCache[address] = '<svg viewBox="0 0 ' + size + ' ' + size + '" role="img" aria-hidden="true" focusable="false">' +
       '<rect width="' + size + '" height="' + size + '" fill="#000000"/>' +
       '<path d="' + path + '" fill="#ffffff"/></svg>';
-    return qrMarkup;
+    return qrCache[address];
   }
 
   function renderDonito() {
@@ -108,7 +133,7 @@
     atext.appendChild(mk('span', 'void-support__asset-name', m.asset));
     var net = mk('span', 'void-support__network');
     net.appendChild(mark(SVG.network));
-    net.appendChild(document.createTextNode(NETWORK));
+    net.appendChild(document.createTextNode(m.network));
     atext.appendChild(net);
     asset.appendChild(atext);
     view.appendChild(asset);
@@ -116,15 +141,15 @@
     var frame = mk('div', 'void-support__qr-frame');
     var qr = mk('div', 'void-support__qr');
     qr.setAttribute('role', 'img');
-    qr.setAttribute('aria-label', 'QR code: ' + m.asset + ' deposit address on ' + NETWORK);
-    qr.innerHTML = buildQr();
+    qr.setAttribute('aria-label', 'QR code: ' + m.asset + ' deposit address on ' + m.network);
+    qr.innerHTML = buildQr(m.address);
     frame.appendChild(qr);
     view.appendChild(frame);
 
     var block = mk('div', 'void-support__addr-block');
     block.appendChild(mk('span', 'void-support__addr-label', 'Deposit address'));
     var row = mk('div', 'void-support__addr-row');
-    row.appendChild(mk('code', 'void-support__addr', ADDRESS));
+    row.appendChild(mk('code', 'void-support__addr', m.address));
     var copy = mk('button', 'void-support__copy');
     copy.type = 'button';
     copy.setAttribute('aria-label', 'Copy ' + m.asset + ' deposit address');
@@ -140,11 +165,11 @@
     block.appendChild(status);
     view.appendChild(block);
 
-    copy.addEventListener('click', function () { copyAddress(copy, copyIcon, copyLabel, status); });
+    copy.addEventListener('click', function () { copyAddress(copy, copyIcon, copyLabel, status, m.address); });
 
     var warn = mk('p', 'void-support__warn');
     warn.appendChild(mark(SVG.warn));
-    warn.appendChild(mk('span', null, WARNING));
+    warn.appendChild(mk('span', null, m.warning));
     view.appendChild(warn);
     return view;
   }
@@ -172,7 +197,7 @@
     return ok;
   }
 
-  function copyAddress(btn, iconEl, labelEl, statusEl) {
+  function copyAddress(btn, iconEl, labelEl, statusEl, address) {
     clearTimeout(copyTimer);
     function finish(ok) {
       btn.classList.toggle('is-copied', ok);
@@ -190,9 +215,9 @@
       }, 2200);
     }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
-      navigator.clipboard.writeText(ADDRESS).then(function () { finish(true); }, function () { finish(legacyCopy(ADDRESS)); });
+      navigator.clipboard.writeText(address).then(function () { finish(true); }, function () { finish(legacyCopy(address)); });
     } else {
-      finish(legacyCopy(ADDRESS));
+      finish(legacyCopy(address));
     }
   }
 
@@ -208,7 +233,7 @@
     var m = methodByKey(key);
     srStatus.textContent = m.key === 'donito'
       ? 'Donito selected. Online payment in Iranian Rial.'
-      : m.asset + ' selected. Network ' + NETWORK + '.';
+      : m.asset + ' selected. Network: ' + m.network + '.';
   }
 
   var NAV_KEYS = { ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1, Home: 1, End: 1 };
