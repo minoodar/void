@@ -145,3 +145,71 @@ What the addendum does **not** prove: nothing here contacted the deployed Worker
 version predates PR #34), no real Siteverify answer was validated against a real widget token, and
 no real model turn happened. Deployment state is proven only by `wrangler deployments list` after
 the owner deploys.
+
+## Production release verification — 2026-12-08
+
+This section supersedes the caveat above: the Worker **was** deployed from this host and the
+numbers below are read back from it. `wrangler` was authenticated as the owner's account after
+refreshing the cached OAuth token; no secret was printed, rotated or created.
+
+Deploys, in order, each at 100% (`wrangler deployments list`, newest last):
+
+| Version | Contents | Result |
+| --- | --- | --- |
+| `ec82dc88-6a91-4354-b8ea-afb2ef2af6b5` | the pre-existing live version | **rollback target** |
+| `7aaaff24-9ac3-4b27-8eab-986890138465` | this branch's `core.js` + `TURNSTILE_ENABLED = "0"` | flag live |
+| `6a1b2fa8-4b32-45cd-8935-01a78505d9e9` | plus the reasoning fix below | current |
+
+The deploy ran from a copy **outside** the repository, because `wrangler.toml` in git keeps the
+placeholder `database_id` on purpose and the real one has never been committed. The copy differed
+from the committed file in exactly two lines: the real D1 id and `head_sampling_rate = 1`, which
+matches what the live service already reported so a redeploy could not quietly change log sampling.
+`core.js` and `worker.js` were byte-identical to the commit.
+
+**What the setting does in production.** `GET /health` → `{"status":"ready","checks":
+{"database":"ok","provider":"ok","challenge":"disabled"}}`. `POST /v1/session` with `{}` and
+`Origin: https://minoodar.github.io` → **200 with a real `vi1.` token, `ttl_seconds` 900, and zero
+Siteverify involved.** The same request carrying a stale `token` — what the previously published
+page still sends — also returns **200**, so the flag change stranded nobody mid-release.
+
+**Controls still biting after the deploy**, each measured live: stranger origin refused on both a
+simple request and an `OPTIONS` preflight (403), a forged bearer refused (401 `unauthorized`) with
+no model reached, unknown path 404, every response `Cache-Control: no-store` and `Vary: Origin`.
+`wrangler` settings read-back after deploy: **zero differences** across all 17 variables versus the
+committed file, all three secrets intact, D1 still `1929ff20-…`, AI binding intact, `usage_model`
+still `standard`, observability unchanged.
+
+**Quota accounting, observed in the D1 ledger.** Two successful turns plus one refused turn left
+`global calls=3 neurons=19`, `visitor` daily `calls=2`, hourly `calls=2` — and the refused turn's
+visitor windows at `0`, i.e. the refund-on-provider-failure path ran exactly as designed. A
+tokenless session mint costs nothing: the ledger was empty after two of them.
+
+### Defect found and fixed here: the model was spending the answer
+
+The first real turn returned **502 `provider_failed`**. `gemma-4-26b-a4b-it` is a reasoning model
+and `chat_template_kwargs.enable_thinking` defaults to `true`, so it consumed the entire budget in
+`reasoning_content` and returned `content: ""` with `finish_reason: "length"` — measured against
+the live API at **both 512 and 1024 tokens**, the ceiling in `LIMITS`. Empty text is correctly
+refused by the provider seam, so every turn failed. Sending `enable_thinking: false` fixes it; the
+two offline assertions now cover the argument and the fail-closed behaviour, so a reasoning-only
+payload can never promote a chain of thought into the reply. That defect predates this PR — the
+previously live version fails the same way — and `/health` cannot see it, because
+`provider: "ok"` only proves the binding and the provider entry exist.
+
+Real turns after the fix, through the deployed Worker: **en** 200 in 3.7 s, 606 in / 104 out
+tokens, 9 neurons; **fa** 200 in 11.2 s, 607 / 160, 10 neurons, Persian returned with ZWNJ intact
+and real artist names. No track id was invented in any turn. Offline suite after the change:
+`PASSED 142/142`.
+
+### Still open, and not fixed here
+
+- **The Golden Folder catalogue never loads in production.** Every turn answers
+  `catalog_available: false` and `recommendations: []`, so the panel degrades to an honest "the
+  catalogue is unreachable" reply instead of naming tracks — while `GET /tracks` on the letters
+  Worker returns 200 with 19 tracks in 0.73 s to the same headers from outside. The intelligence
+  Worker's own fetch is what fails, and `loadCatalog`'s `catch (_)` discards the error label, so
+  the cause is not yet isolable from the outside. Worth a follow-up: log `e.name` through the
+  existing `deps.log` seam, which logs labels only, then re-measure. Recommendations were only ever
+  tested against a stubbed fetch, so this is the first time the path ran for real.
+- Dashboard-side only, unchanged by this release: the Turnstile widget stays Non-Interactive, and
+  `TURNSTILE_ENABLED = "1"` plus a redeploy would require it again at any time.

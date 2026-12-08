@@ -21,7 +21,7 @@ call or persistent memory.
 | `schema.sql` | The counters table for a fresh install. |
 | `migrations/2026-12-07-intelligence-phase1.sql` | The same table as an additive, idempotent migration. |
 | `wrangler.toml` | Bindings and non-secret variables. |
-| `test/worker.test.mjs` | 140 offline assertions — no network, no wrangler, no inference cost. |
+| `test/worker.test.mjs` | 142 offline assertions — no network, no wrangler, no inference cost. |
 | `TEST-REPORT.md` | What was actually run on 2026-12-07, with the baseline comparison and the limits of that evidence. |
 
 ## Bindings
@@ -120,7 +120,7 @@ until it exists, this variable is the only switch.
 cd worker/intelligence
 cp .dev.vars.example .dev.vars      # fill in test values
 npx wrangler dev --local --port 8790
-node test/worker.test.mjs           # 140 offline assertions
+node test/worker.test.mjs           # 142 offline assertions
 npm test
 ```
 
@@ -137,10 +137,21 @@ pages on 2026-12-07: available on the free plan, multilingual including Persian,
 turn, so the `GLOBAL_DAILY_NEURONS = 9000` breaker sits under the 10,000 Neurons/day
 free allocation instead of silently spilling into paid usage.
 
-Re-confirm before deploying: the catalogue changes, and this machine cannot verify a
-live AI binding. Switching models is a config edit; switching **provider** is one new
-`complete()` entry in `providers` plus `AI_PROVIDER` — no route, response-shape or
-frontend change.
+**This model thinks by default, and that has to be switched off.** `gemma-4-26b-a4b-it` is a
+reasoning model: with `chat_template_kwargs.enable_thinking` left at its `true` default it
+spends the entire `max_tokens` budget on `reasoning_content` and returns `content: ""` with
+`finish_reason: "length"`. Measured against the live API on 2026-12-08 at both 512 and 1024
+tokens — the ceiling in `LIMITS` — so every turn became a `502 provider_failed`. The provider
+seam sends `enable_thinking: false`, which costs nothing worth naming (4.5 neurons for a short
+turn) and answers correctly in English and Persian. Reasoning is also the wrong product here:
+the persona already decides what to say, and a hidden second draft is not something a chat
+panel should pay for or render.
+
+Re-confirm before deploying: the catalogue changes. Switching models is a config edit; switching
+**provider** is one new `complete()` entry in `providers` plus `AI_PROVIDER` — no route,
+response-shape or frontend change. Note that `/health`'s `provider: "ok"` only proves the `AI`
+binding and a provider entry exist — it has never called a model, so it cannot tell you the
+model answers. Prove inference with a real turn.
 
 ## Frontend (repository root)
 

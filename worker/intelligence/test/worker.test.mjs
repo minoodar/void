@@ -1237,6 +1237,41 @@ await t('the provider receives the server-owned system prompt first', async () =
   return true;
 });
 
+await t('reasoning is switched off, because a thinking model spends the answer away', async () => {
+  let received = null;
+  const h = makeHarness({
+    ai: async (model, init) => {
+      received = init;
+      return { response: 'ok' };
+    }
+  });
+  const token = await h.token();
+  await h.complete(token, VALID);
+  assert(received, 'the provider was never called');
+  assert(received.chat_template_kwargs && received.chat_template_kwargs.enable_thinking === false,
+    'chat_template_kwargs=' + JSON.stringify(received.chat_template_kwargs));
+  return true;
+});
+
+/* gemma-4 with thinking on answers { content: '', reasoning_content: …, finish_reason: 'length' },
+   which is the exact production failure this guards against. Empty content must stay a 502, and a
+   chain of thought must never be promoted into the reply because it is the only text that came back. */
+await t('a reasoning-only turn is refused without surfacing the reasoning', async () => {
+  const h = makeHarness({
+    ai: async () => ({
+      choices: [{
+        message: { role: 'assistant', content: '', reasoning_content: 'private chain of thought' },
+        finish_reason: 'length'
+      }]
+    })
+  });
+  const token = await h.token();
+  const res = await h.complete(token, VALID);
+  assert(res.status === 502 && res.data.error === 'provider_failed', JSON.stringify(res.data));
+  assert(!JSON.stringify(res.data).includes('private chain of thought'), 'reasoning text reached the client');
+  return true;
+});
+
 await t('a client max_tokens can only lower the ceiling', async () => {
   const seen = [];
   const h = makeHarness({

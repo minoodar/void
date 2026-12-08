@@ -720,7 +720,19 @@ export const providers = {
       if (!ai || typeof ai.run !== 'function') throw new ProviderError('binding_unavailable');
       let raw;
       try {
-        raw = await ai.run(model, { messages, max_tokens: maxTokens, temperature, stream: false });
+        /* enable_thinking is on by default for gemma-4, and a reasoning model spends the
+           whole max_tokens budget in reasoning_content before it emits any answer — leaving
+           content empty, which this seam correctly refuses to put on the page. Production
+           measured it at both 512 and 1024 tokens. Reasoning is also the wrong product for a
+           chat panel: the persona is the thinking, and a visitor should not pay for a second,
+           hidden one. */
+        raw = await ai.run(model, {
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+          stream: false,
+          chat_template_kwargs: { enable_thinking: false }
+        });
       } catch (e) {
         const text = String((e && e.name) || '') + ' ' + String((e && e.message) || '');
         throw new ProviderError(/timeout|abort/i.test(text) ? 'timeout' : 'run_failed');
