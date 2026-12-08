@@ -65,6 +65,13 @@ LETTERS_API_BASE = "https://void-galaxy-letters.minoodar.workers.dev"
 # Turnstile widget hostnames. A token minted anywhere else is refused.
 TURNSTILE_HOSTNAMES = "minoodar.github.io,void.runs-at.dev"
 
+# Human verification (Turnstile). "0" is the product decision for this release: the panel
+# opens, sends and answers without a challenge, and /v1/session mints a session for a bare
+# request. "1" makes the token mandatory again. This is a var, not a secret, and it needs a
+# redeploy (wrangler deploy) — no code change. Quotas, ceilings, origins and session
+# signing do not depend on it. /health reports "disabled" or "ok" for checks.challenge.
+TURNSTILE_ENABLED = "0"
+
 # Only needed for a model absent from MODEL_NEURON_RATES in core.js, and only for
 # spend accounting. Values are neurons per million tokens.
 # NEURONS_PER_M_INPUT = "9091"

@@ -108,6 +108,17 @@ function isLocalEnv(env) {
   return env.ENVIRONMENT === 'local-dev' || env.ALLOW_LOCAL === '1';
 }
 
+/* Human verification is a deployment decision, never a page decision, and this release
+   ships it off: the Worker mints a session without a Turnstile token because the trusted
+   server-side setting says the challenge is not required. Only an explicit enable word
+   turns it back on — an unset variable and a typo both mean off — and /health reports
+   which way it went, so a mistyped value is visible instead of assumed. */
+const CHALLENGE_ON_RE = /^(1|true|on|yes)$/i;
+
+function requiresChallenge(env) {
+  return CHALLENGE_ON_RE.test(String(env.TURNSTILE_ENABLED || '').trim());
+}
+
 export function resolveConfig(env) {
   const local = isLocalEnv(env);
   return {
@@ -133,7 +144,8 @@ export function resolveConfig(env) {
     neuronsPerMOutput: num(env.NEURONS_PER_M_OUTPUT, 0, 0, 10000000),
     identitySalt: env.IDENTITY_SALT || (local ? 'intelligence-local-dev-salt' : ''),
     signingKey: env.SESSION_SIGNING_KEY || (local ? 'intelligence-local-dev-signing-key' : ''),
-    turnstileSecret: env.TURNSTILE_SECRET || (local ? '3x0000000000000000000000000000000AA' : '')
+    turnstileSecret: env.TURNSTILE_SECRET || (local ? '3x0000000000000000000000000000000AA' : ''),
+    challengeRequired: requiresChallenge(env)
   };
 }
 
@@ -708,7 +720,19 @@ export const providers = {
       if (!ai || typeof ai.run !== 'function') throw new ProviderError('binding_unavailable');
       let raw;
       try {
-        raw = await ai.run(model, { messages, max_tokens: maxTokens, temperature, stream: false });
+        /* enable_thinking is on by default for gemma-4, and a reasoning model spends the
+           whole max_tokens budget in reasoning_content before it emits any answer — leaving
+           content empty, which this seam correctly refuses to put on the page. Production
+           measured it at both 512 and 1024 tokens. Reasoning is also the wrong product for a
+           chat panel: the persona is the thinking, and a visitor should not pay for a second,
+           hidden one. */
+        raw = await ai.run(model, {
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+          stream: false,
+          chat_template_kwargs: { enable_thinking: false }
+        });
       } catch (e) {
         const text = String((e && e.name) || '') + ' ' + String((e && e.message) || '');
         throw new ProviderError(/timeout|abort/i.test(text) ? 'timeout' : 'run_failed');
@@ -791,26 +815,42 @@ async function handleHealth(deps, env, cfg, cors) {
     } catch (_) { /* stays unavailable */ }
   }
   if (env.AI && resolveProvider(cfg.provider)) checks.provider = 'ok';
-  if (cfg.turnstileSecret) checks.challenge = 'ok';
+  /* `disabled` is the shipped state of this release, not a fault: the setting is
+     server-side, so this is the one place an operator can see which way it resolved. */
+  if (!cfg.challengeRequired) checks.challenge = 'disabled';
+  else if (cfg.turnstileSecret) checks.challenge = 'ok';
   const ready = checks.database === 'ok' && checks.provider === 'ok';
+  const degraded = cfg.challengeRequired && checks.challenge !== 'ok';
   return json({
     ok: ready,
     service: 'void-intelligence',
     version: VERSION,
-    status: ready ? (checks.challenge === 'ok' ? 'ready' : 'degraded') : 'unavailable',
+    status: ready ? (degraded ? 'degraded' : 'ready') : 'unavailable',
     checks
   }, ready ? 200 : 503, noStore(cors));
 }
 
 async function handleSession(deps, env, cfg, request, cors, nowMs) {
-  if (!cfg.identitySalt || !cfg.signingKey || !cfg.turnstileSecret) return fail(cors, 'unavailable');
+  /* The Siteverify secret is only a precondition for a release that asks for a challenge. */
+  if (!cfg.identitySalt || !cfg.signingKey || (cfg.challengeRequired && !cfg.turnstileSecret)) {
+    return fail(cors, 'unavailable');
+  }
   const read = await readJson(request, cfg);
   if (read.error) return fail(cors, read.error);
-  const payload = validateSessionPayload(read.body);
-  if (!payload.ok) return fail(cors, payload.error);
 
-  const checked = await verifyChallenge(deps, cfg, payload.token);
-  if (!checked.ok) return fail(cors, checked.error);
+  /* One authority. When the deployment asks for a human check, a missing, malformed,
+     fabricated or unverified token is refused exactly as it always was. When it does not,
+     the request is accepted *because the server-side setting is off* — and a `token` field
+     from a page that has not caught up is ignored rather than rejected, so a frontend and a
+     Worker released a few minutes apart cannot strand a visitor on either side of the flip.
+     Everything below the gate is unchanged: the session is still IP-salted, HMAC-signed and
+     short-lived, and /v1/complete still checks it, spends quota, and refuses at the caps. */
+  if (cfg.challengeRequired) {
+    const payload = validateSessionPayload(read.body);
+    if (!payload.ok) return fail(cors, payload.error);
+    const checked = await verifyChallenge(deps, cfg, payload.token);
+    if (!checked.ok) return fail(cors, checked.error);
+  }
 
   const ip = clientIp(request);
   if (!ip) return fail(cors, 'unauthorized');

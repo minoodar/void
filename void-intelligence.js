@@ -159,6 +159,12 @@
   var history = [];
   var session = { token: '', expiresAt: 0 };
   var challenge = { state: 'idle', token: '' };
+  /* Whether this deployment asks for a human check is the Worker's decision, not the
+     page's: null means this page view has not asked yet, false that it asked and nothing
+     is required, true that Turnstile is required. The asking is a real /v1/session
+     request, so the answer arrives together with the session it mints. */
+  var verification = null;
+  var verificationProbe = null;
   var challengeWaiters = [];
   var challengeTimer = null;
   var widgetId = '';
@@ -290,7 +296,7 @@
     els.input.disabled = false;
     els.send.disabled = busy;
     showNotice('', false);
-    ensureChallenge();
+    ensureReady();
     focusSoft(els.input);
   }
 
@@ -340,7 +346,7 @@
   els.noticeRetry.addEventListener('click', function () {
     showNotice('', false);
     resetChallenge();
-    ensureChallenge();
+    ensureReady();
     if (retryText) submit(retryText);
   });
 
@@ -415,6 +421,47 @@
     });
   }
 
+  /* A visitor may send once the panel holds what this deployment asked for: nothing at all
+     when the server-side setting has the human check off, a token when it has it on. */
+  function sendable() {
+    return verification === false || challenge.state === 'ready' || !!challenge.token;
+  }
+
+  /* Ask the Worker by doing the thing that has to be done anyway. A bare /v1/session
+     request is accepted when verification is off — and the answer carries the session, so
+     challenges.cloudflare.com is never fetched — and it is refused with `challenge_failed`
+     when verification is on, which is the instruction to run the widget path below
+     untouched. A refusal here is a 400 that spends nothing: no quota, no ledger row. */
+  function ensureReady() {
+    if (!configured()) return Promise.resolve(false);
+    if (verification === false) return Promise.resolve(true);
+    if (verification === true) return ensureChallenge();
+    if (!verificationProbe) {
+      verificationProbe = post('/v1/session', {}, '', LIMITS.sessionMs).then(function (res) {
+        verificationProbe = null;
+        if (res.status === 200 && res.data && res.data.ok && res.data.token) {
+          verification = false;
+          session.token = res.data.token;
+          session.expiresAt = Number(res.data.expires_at) || 0;
+          setStatus('', '');
+          drain(true);
+          return true;
+        }
+        if (res.status === 400 && res.data && res.data.error === 'challenge_failed') {
+          verification = true;
+          return ensureChallenge();
+        }
+        /* Offline, a refused origin, or a Worker that cannot answer. While the visitor is
+           waiting on that Send the message goes to the retry button with an explanation,
+           exactly as a widget that never loads would; while nobody has asked for anything
+           the panel stays quiet and the next open or send asks again. */
+        if (queuedText) failChallenge(res.network ? 'offline' : 'probe');
+        return false;
+      });
+    }
+    return verificationProbe;
+  }
+
   /* One challenge per panel session, armed on first open and re-armed when it is spent or
      refused: the token is single-use and short-lived, so it is never minted on page load. */
   function ensureChallenge() {
@@ -483,7 +530,13 @@
     }
     /* quiet = the visitor walked away rather than being refused, so nothing is announced. */
     if (quiet) showNotice('', false);
-    else showNotice(reason === 'timeout' ? S('challengeTimeout') : S('noTurnstile'), true);
+    else if (reason === 'timeout') showNotice(S('challengeTimeout'), true);
+    else if (reason === 'offline') showNotice(S('offline'), true);
+    /* A discovery request that the Worker refused or could not answer is not a widget problem,
+       and saying "the human check could not load" in a deployment that asks for no check would
+       name a thing the visitor never saw. */
+    else if (reason === 'probe') showNotice(S('unknown'), true);
+    else showNotice(S('noTurnstile'), true);
     drain(false);
   }
 
@@ -671,8 +724,30 @@
     });
   }
 
+  /* The refresh path once the first session has aged out while no check is required. */
+  function tokenlessSession() {
+    return post('/v1/session', {}, '', LIMITS.sessionMs).then(function (res) {
+      if (res.network) return { refused: 'network' };
+      if (res.status === 403) return { refused: 'origin' };
+      if (res.status === 400 && res.data && res.data.error === 'challenge_failed') {
+        /* The setting was flipped while the panel sat open: learn that here, not by
+           silently failing, and let the next call go through the widget. */
+        verification = true;
+        return { refused: 'retry' };
+      }
+      if (res.status !== 200 || !res.data || !res.data.ok || !res.data.token) return { refused: 'unavailable' };
+      session.token = res.data.token;
+      session.expiresAt = Number(res.data.expires_at) || 0;
+      return { ok: true };
+    });
+  }
+
   function newSession() {
-    return ensureChallenge().then(function (ok) {
+    if (verification === false) return tokenlessSession();
+    return ensureReady().then(function (ok) {
+      /* The request that discovered "no check needed" is the one that minted the session,
+         so ask for a second one only when it has since aged out. */
+      if (verification === false) return sessionUsable() ? { ok: true } : tokenlessSession();
       if (!ok || !challenge.token) return { refused: 'challenge' };
       return post('/v1/session', { token: challenge.token }, '', LIMITS.sessionMs).then(function (res) {
         if (res.network) return { refused: 'network' };
@@ -751,11 +826,11 @@
     if (body.length > LIMITS.maxChars) { showNotice(S('tooLong'), false); return; }
     if (!configured()) { showNotice(S('notConfigured'), false); return; }
     if (global.navigator && global.navigator.onLine === false) { showNotice(S('offline'), true); return; }
-    if (challenge.state !== 'ready' && !challenge.token) {
-      /* The widget is still arming; send again the moment it answers. */
+    if (!sendable()) {
+      /* The check is still being decided or armed; send again the moment it answers. */
       queuedText = body;
-      ensureChallenge();
-      setStatus(S('verifying'), 'pending');
+      ensureReady();
+      if (verification === true) setStatus(S('verifying'), 'pending');
       return;
     }
     showNotice('', false);
@@ -786,7 +861,7 @@
       if (gate.refused) {
         if (gate.refused === 'challenge') { finish(reply, S('noTurnstile'), 'challenge'); return; }
         if (gate.refused === 'network') { finish(reply, S('offline'), 'offline'); return; }
-        if (gate.refused === 'retry') { runAgain(reply); return; }
+        if (gate.refused === 'retry') { runAgain(reply, 'policy'); return; }
         finish(reply, S('unknown'), 'retry');
         return;
       }
@@ -798,7 +873,7 @@
         var code = res.data && res.data.error;
         if (res.status === 401 && code === 'token_expired') {
           session = { token: '', expiresAt: 0 };
-          runAgain(reply);
+          runAgain(reply, 'session');
           return;
         }
         if (res.status === 401) session = { token: '', expiresAt: 0 };
@@ -819,10 +894,15 @@
     });
   }
 
-  /* One automatic retry per turn, for a spent session or a spent challenge only. */
-  function runAgain(reply) {
-    if (reply.retried) { finish(reply, S('unknown'), 'retry'); return; }
-    reply.retried = true;
+  /* One automatic retry per turn, per cause. A turn can lose a session and lose the policy
+     assumption in the same breath — the session aged out at the very moment the Worker started
+     asking for a human check — and sharing one flag between the two made that second cause
+     surface as a failure the visitor did nothing to deserve. Neither cause can loop: each is
+     allowed once, and a third refusal ends the turn with Try again. */
+  function runAgain(reply, cause) {
+    var key = cause === 'session' ? 'sessionRetried' : 'policyRetried';
+    if (reply[key]) { finish(reply, S('unknown'), 'retry'); return; }
+    reply[key] = true;
     run(reply);
   }
 
@@ -920,6 +1000,10 @@
     history = [];
     session = { token: '', expiresAt: 0 };
     challenge = { state: 'idle', token: '' };
+    /* A page restored from the back/forward cache would otherwise keep sending without
+       ever asking the Worker whether the setting still says that is allowed. */
+    verification = null;
+    verificationProbe = null;
     retryText = '';
     queuedText = '';
   });

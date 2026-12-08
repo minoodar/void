@@ -211,6 +211,10 @@ function makeHarness(overrides = {}) {
     IDENTITY_SALT: 'phase-1-test-identity-salt-not-a-real-secret',
     SESSION_SIGNING_KEY: 'phase-1-test-signing-key-not-a-real-secret',
     TURNSTILE_SECRET: 'phase-1-test-turnstile-secret',
+    /* The suite below describes a release where the human check is mandatory, so the
+       harness starts there. The "Human verification switched off" group re-runs the
+       security-critical parts with the shipped default to prove nothing else moved. */
+    TURNSTILE_ENABLED: '1',
     AI_PROVIDER: 'workers-ai',
     AI_MODEL: core.DEFAULT_MODEL,
     LETTERS_API_BASE: 'https://void-galaxy-letters.minoodar.workers.dev'
@@ -551,6 +555,192 @@ await t('the wrong content type is refused', async () => {
   const h = makeHarness();
   const res = await h.session({ body: '{"token":"TURNSTILE-TOKEN-abcdef123456"}', headers: { 'content-type': 'text/plain' } });
   assert(res.status === 415 && res.data.error === 'invalid_content_type', JSON.stringify(res.data));
+  return true;
+});
+
+/* ---------------------------------------------------------------- */
+/* Human verification switched off (the setting this release ships)  */
+/* ---------------------------------------------------------------- */
+
+group('TURNSTILE_ENABLED=0');
+
+const OFF = { env: { TURNSTILE_ENABLED: '0' } };
+const BARE = { body: {} };
+
+await t('a bare request mints a session and Siteverify is never called', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.session(BARE);
+  assert(res.status === 200 && res.data.ok && res.data.token, JSON.stringify(res.data));
+  assert(h.calls.siteverify === 0, 'Siteverify was called ' + h.calls.siteverify + ' times');
+  return true;
+});
+
+await t('an unset variable means the same off state', async () => {
+  const h = makeHarness({ env: { TURNSTILE_ENABLED: undefined } });
+  const res = await h.session(BARE);
+  assert(res.status === 200, 'status ' + res.status + ' ' + JSON.stringify(res.data));
+  assert(h.calls.siteverify === 0);
+  return true;
+});
+
+await t('only a recognised enable word turns the check back on', () => {
+  for (const value of ['1', 'true', 'TRUE', ' on ', 'Yes']) {
+    const cfg = core.resolveConfig({ ENVIRONMENT: 'production', TURNSTILE_ENABLED: value });
+    assert(cfg.challengeRequired === true, JSON.stringify(value) + ' left the check off');
+  }
+  for (const value of ['', '0', 'off', 'no', 'ture', 'enabled', undefined, null]) {
+    const cfg = core.resolveConfig({ ENVIRONMENT: 'production', TURNSTILE_ENABLED: value });
+    assert(cfg.challengeRequired === false, JSON.stringify(value) + ' turned the check on');
+  }
+  return true;
+});
+
+await t('the off state does not depend on the secret being present', async () => {
+  const h = makeHarness({ env: { TURNSTILE_ENABLED: '0', TURNSTILE_SECRET: '' } });
+  const res = await h.session(BARE);
+  assert(res.status === 200, 'status ' + res.status + ' ' + JSON.stringify(res.data));
+  return true;
+});
+
+await t('a token left in the body by an older page is ignored, not refused', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.session({ body: { token: 'not even close to a turnstile token!!!' } });
+  assert(res.status === 200 && res.data.token, JSON.stringify(res.data));
+  assert(h.calls.siteverify === 0);
+  return true;
+});
+
+await t('the very same bare request is refused the moment the setting is on', async () => {
+  const h = makeHarness();
+  const res = await h.session(BARE);
+  assert(res.status === 400 && res.data.error === 'challenge_failed', JSON.stringify(res.data));
+  assert(h.calls.siteverify === 0);
+  return true;
+});
+
+await t('a session minted without a challenge still expires and still authenticates', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.session(BARE);
+  const token = res.data.token;
+  assert(res.data.ttl_seconds === 900, 'ttl ' + res.data.ttl_seconds);
+  assert(res.data.expires_at === Math.floor(BASE_NOW / 1000) + 900, 'expires_at ' + res.data.expires_at);
+  assert((await h.complete(token, VALID)).status === 200, 'a no-challenge session was refused by /v1/complete');
+  h.advance(901 * 1000);
+  const late = await h.complete(token, VALID);
+  assert(late.status === 401 && late.data.error === 'token_expired', JSON.stringify(late.data));
+  return true;
+});
+
+await t('a forged bearer is still refused', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.complete('vi1.Zm9yZ2Vk.9999999999.deadbeef', VALID);
+  assert(res.status === 401, 'status ' + res.status);
+  assert(h.calls.ai === 0, 'the model ran for a forged session');
+  return true;
+});
+
+await t('an unlisted origin is still refused', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.session(Object.assign({}, BARE, { origin: 'https://phishing.example' }));
+  assert(res.status === 403 && res.data.error === 'forbidden_origin', JSON.stringify(res.data));
+  return true;
+});
+
+await t('a request with no client IP is still refused', async () => {
+  const h = makeHarness(OFF);
+  const res = await h.session(Object.assign({}, BARE, { ip: null }));
+  assert(res.status === 401 && res.data.error === 'unauthorized', JSON.stringify(res.data));
+  return true;
+});
+
+await t('the visitor hourly ceiling holds without a challenge', async () => {
+  const h = makeHarness({ env: { TURNSTILE_ENABLED: '0', VISITOR_HOURLY_CALLS: '2', VISITOR_DAILY_CALLS: '50' } });
+  const token = await h.token(BARE);
+  assert((await h.complete(token, VALID)).status === 200);
+  assert((await h.complete(token, VALID)).status === 200);
+  const third = await h.complete(token, VALID);
+  assert(third.status === 429 && third.data.error === 'rate_limited', JSON.stringify(third.data));
+  assert(h.calls.ai === 2, 'the model ran for a refused request');
+  return true;
+});
+
+await t('the global capacity ceiling holds without a challenge', async () => {
+  const h = makeHarness({ env: { TURNSTILE_ENABLED: '0', GLOBAL_DAILY_CALLS: '1' } });
+  const a = await h.token(Object.assign({}, BARE, { ip: '203.0.113.31' }));
+  assert((await h.complete(a, VALID)).status === 200);
+  const b = await h.token(Object.assign({}, BARE, { ip: '198.51.100.32' }));
+  const res = await h.complete(b, VALID);
+  assert(res.status === 429 && res.data.error === 'capacity_reached', JSON.stringify(res.data));
+  assert(h.calls.ai === 1, 'the model ran after capacity was reached');
+  return true;
+});
+
+await t('payload and content limits still apply', async () => {
+  const h = makeHarness(OFF);
+  const token = await h.token(BARE);
+  const long = await h.complete(token, { messages: [{ role: 'user', content: 'x'.repeat(2100) }] });
+  assert(long.status === 400 && long.data.error === 'message_too_long', JSON.stringify(long.data));
+  const bidi = await h.complete(token, { messages: [{ role: 'user', content: 'plea\u202e did' }] });
+  assert(bidi.status === 400 && bidi.data.error === 'invalid_messages', JSON.stringify(bidi.data));
+  const big = await h.complete(token, { messages: [{ role: 'user', content: 'x'.repeat(30000) }] });
+  assert(big.status === 413, 'oversized body status ' + big.status);
+  assert(h.calls.ai === 0, 'an invalid payload reached the model');
+  return true;
+});
+
+await t('no request body can flip the setting either way', async () => {
+  const on = makeHarness();
+  const refused = await on.session({ body: { turnstile_enabled: false, challenge_required: false, token: '' } });
+  assert(refused.status === 400 && refused.data.error === 'challenge_failed', JSON.stringify(refused.data));
+  const off = makeHarness(OFF);
+  const asked = await off.session({ body: { TURNSTILE_ENABLED: '1', challengeRequired: true } });
+  assert(asked.status === 200, 'a body changed the server-side policy: ' + JSON.stringify(asked.data));
+  assert(off.calls.siteverify === 0 && on.calls.siteverify === 0);
+  return true;
+});
+
+await t('no new route appears for the setting', async () => {
+  const h = makeHarness(OFF);
+  for (const [method, path] of [['POST', '/v1/config'], ['PUT', '/v1/session'], ['POST', '/admin/settings'], ['DELETE', '/v1/complete']]) {
+    const res = await ask(h.deps, path, { method, origin: PROD, body: {} });
+    assert(res.status === 404 && res.data.error === 'not_found', method + ' ' + path + ' → ' + res.status);
+  }
+  return true;
+});
+
+await t('the setting is read from one place and never written from a request', () => {
+  const reads = coreSource.match(/TURNSTILE_ENABLED/g) || [];
+  assert(reads.length === 1, 'TURNSTILE_ENABLED is read ' + reads.length + ' times, expected once');
+  assert(!/cfg\.challengeRequired\s*=(?!=)/.test(coreSource), 'challengeRequired is assigned outside the config');
+  assert(!/request\.(headers|url)\.toLowerCase\(\)[^\n]*TURNSTILE/i.test(coreSource), 'a header steers the setting');
+  return true;
+});
+
+await t('/health reports the off state without calling it a fault', async () => {
+  const h = makeHarness(OFF);
+  const res = await ask(h.deps, '/health', { method: 'GET', origin: PROD, body: undefined });
+  assert(res.status === 200, 'status ' + res.status);
+  assert(res.data.status === 'ready', JSON.stringify(res.data));
+  assert(res.data.checks.challenge === 'disabled', JSON.stringify(res.data.checks));
+  return true;
+});
+
+await t('the deployed configuration ships the setting off', () => {
+  assert(/^TURNSTILE_ENABLED\s*=\s*"0"\s*$/m.test(wranglerToml), 'wrangler.toml does not pin the release to off');
+  return true;
+});
+
+await t('both languages converse with the check off', async () => {
+  const h = makeHarness(OFF);
+  const token = await h.token(BARE);
+  const fa = await h.complete(token, {
+    lang: 'fa',
+    messages: [{ role: 'user', content: 'یک قطعه آرام و بی‌کلام برای شب‌های برفی پیشنهاد بده' }]
+  });
+  assert(fa.status === 200 && fa.data.reply, JSON.stringify(fa.data));
+  const en = await h.complete(token, { lang: 'en', messages: [{ role: 'user', content: 'Something slow for a snowy night.' }] });
+  assert(en.status === 200 && en.data.reply, JSON.stringify(en.data));
+  assert(h.calls.ai === 2, 'ai calls ' + h.calls.ai);
   return true;
 });
 
@@ -1044,6 +1234,41 @@ await t('the provider receives the server-owned system prompt first', async () =
   assert(received.max_tokens === core.LIMITS.defaultMaxOutputTokens, 'max_tokens ' + received.max_tokens);
   assert(received.stream === false);
   assert(typeof received.temperature === 'number');
+  return true;
+});
+
+await t('reasoning is switched off, because a thinking model spends the answer away', async () => {
+  let received = null;
+  const h = makeHarness({
+    ai: async (model, init) => {
+      received = init;
+      return { response: 'ok' };
+    }
+  });
+  const token = await h.token();
+  await h.complete(token, VALID);
+  assert(received, 'the provider was never called');
+  assert(received.chat_template_kwargs && received.chat_template_kwargs.enable_thinking === false,
+    'chat_template_kwargs=' + JSON.stringify(received.chat_template_kwargs));
+  return true;
+});
+
+/* gemma-4 with thinking on answers { content: '', reasoning_content: …, finish_reason: 'length' },
+   which is the exact production failure this guards against. Empty content must stay a 502, and a
+   chain of thought must never be promoted into the reply because it is the only text that came back. */
+await t('a reasoning-only turn is refused without surfacing the reasoning', async () => {
+  const h = makeHarness({
+    ai: async () => ({
+      choices: [{
+        message: { role: 'assistant', content: '', reasoning_content: 'private chain of thought' },
+        finish_reason: 'length'
+      }]
+    })
+  });
+  const token = await h.token();
+  const res = await h.complete(token, VALID);
+  assert(res.status === 502 && res.data.error === 'provider_failed', JSON.stringify(res.data));
+  assert(!JSON.stringify(res.data).includes('private chain of thought'), 'reasoning text reached the client');
   return true;
 });
 
