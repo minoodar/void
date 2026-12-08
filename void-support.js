@@ -29,8 +29,8 @@
     donito: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19.6C7.2 15.7 4.6 12.9 4.6 9.9c0-2.2 1.7-3.9 3.9-3.9 1.5 0 2.8.8 3.5 2 .7-1.2 2-2 3.5-2 2.2 0 3.9 1.7 3.9 3.9 0 3-2.6 5.8-7.4 9.7Z"/></svg>',
     btc: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.6 6.2v11.6M9.6 6.2h3.6a2.9 2.9 0 0 1 0 5.8H9.6M9.6 12h4a2.9 2.9 0 0 1 0 5.8H9.6M11.2 4.4v1.8M11.2 17.8v1.8M13.6 4.4v1.8M13.6 17.8v1.8"/></svg>',
     usdt: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.4 6.4h9.2M12 6.4v11.4M8.6 11.2h6.8"/></svg>',
-    /* Combined BTC + USDT mark: the BEP20 hexagon enclosing both glyph strokes. */
-    bep20: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6l7.4 4.2v8.4L12 20.4l-7.4-4.2V7.8Z"/><path d="M9.8 6.8v10.4M9.8 6.8h2.6a2.2 2.2 0 0 1 0 4.4H9.8M9.8 11.2h3a2.2 2.2 0 0 1 0 4.4H9.8M7.2 7.6h5M9.7 7.6v8"/></svg>',
+    /* Combined BTC + USDT mark: BEP20 hexagon with B and T side-by-side inside. */
+    bep20: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6l7.4 4.2v8.4L12 20.4l-7.4-4.2V7.8Z"/><path d="M9.2 6.2v11.6M9.2 6.2h3.2a2.5 2.5 0 0 1 0 5H9.2M9.2 11.2h3.6a2.5 2.5 0 0 1 0 5H9.2M13.5 7.4h5M16 7.4v9.2"/></svg>',
     network: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6l7.4 4.2v8.4L12 20.4l-7.4-4.2V7.8Z"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.4" y="8.4" width="10.2" height="10.2" rx="2"/><path d="M5.4 15.6V7.4a2 2 0 0 1 2-2h8.2"/></svg>',
     copied: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 12.5l4 4 9-9.5"/></svg>',
