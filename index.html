@@ -928,9 +928,11 @@
   <!-- Void Intelligence. The triangle rail mark above opens this window: a music and
        songwriting assistant, not a general chatbot. The persona and every guardrail live on
        the Worker (worker/intelligence), which refuses a client-supplied system prompt; this
-       markup is only a conversation surface. It is inert until the owner fills in the Worker
-       host and the Turnstile sitekey in void-intelligence.js, and says so when opened before
-       then. No microphone, no speech, no autoplay and no stored transcript: the conversation
+       markup is only a conversation surface. void-intelligence.js carries the live Worker host
+       and the public Turnstile sitekey; the Worker already answers ready on /health and admits
+       this hostname, but the human check itself only solves once the page is served from
+       minoodar.github.io, because the widget is hostname-locked there. No microphone, no
+       speech, no autoplay and no stored transcript: the conversation
        lives in this tab's memory and holds only the last few turns when it sends. The
        recommendation list is rendered from ids the server matched against the live Golden
        Folder catalogue, never from ids invented here, and the folder button activates the
@@ -1892,7 +1894,7 @@
        the model is called only when the visitor presses send. It owns no audio, no queue and
        no player state, and stores nothing: a reload, a tab close or pagehide ends the
        conversation. Retire the feature by deleting these two tags and the dialog. -->
-  <script src="void-intelligence.js?v=20261207a" defer></script>
+  <script src="void-intelligence.js?v=20261208a" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic

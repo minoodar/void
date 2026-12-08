@@ -15,16 +15,17 @@
    catalogue. Nothing here invents an id, and a result opens the Golden Folder through its
    own existing button rather than starting playback behind the visitor's back.
 
-   Before the first deploy the owner fills in the Worker host and the Turnstile sitekey in
-   CONFIG. Until both are real the panel opens and says so plainly instead of fetching. */
+   Both CONFIG values are the live production ones: the Worker at this host answers /health
+   ready, and the sitekey is the public half of the owner's Turnstile widget. If either is ever
+   reverted to a placeholder the panel opens, says so plainly, and asks nothing of the network. */
 (function (global, doc) {
   'use strict';
 
   var CONFIG = {
-    /* The intelligence Worker. The exact host is confirmed at deploy time. */
+    /* The intelligence Worker. Verified live: /health answers status ready. */
     base: 'https://void-intelligence.minoodar.workers.dev',
     /* A public widget identifier, not a secret: it ships in this file either way. */
-    sitekey: 'REPLACE_WITH_TURNSTILE_SITEKEY',
+    sitekey: '0x4AAAAAAGkm45-XVotKDOjQ',
     turnstileScript: 'https://challenges.cloudflare.com/turnstile/v0/api.js'
   };
 
@@ -39,7 +40,7 @@
   var devKey = global.__VOID_INTELLIGENCE_SITEKEY__;
   if (typeof devKey === 'string' && /^[A-Za-z0-9_-]{10,32}$/.test(devKey)) CONFIG.sitekey = devKey;
 
-  var LIMITS = { historyKeep: 30, historySend: 6, maxChars: 1800, renderMax: 4000, requestMs: 40000, sessionMs: 15000 };
+  var LIMITS = { historyKeep: 30, historySend: 6, maxChars: 1800, renderMax: 4000, requestMs: 40000, sessionMs: 15000, challengePollMs: 80, challengeWaitMs: 15000 };
   var PLAYER_KEYS = { k: 1, m: 1, n: 1, p: 1, f: 1, w: 1, ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1 };
 
   var STR = {
@@ -209,7 +210,10 @@
     els.input.setAttribute('placeholder', S('placeholder'));
     els.input.setAttribute('aria-label', S('inputLabel'));
     els.status.setAttribute('aria-label', S('statusLabel'));
-    els.clear.textContent = S('clear');
+    /* The glyph stays in markup: this button is a 30px circle, so writing the phrase into it
+       as text spills over the close button and past the panel edge. */
+    els.clear.setAttribute('aria-label', S('clear'));
+    els.clear.setAttribute('title', S('clear'));
     els.folder.textContent = S('folder');
     els.closer.setAttribute('aria-label', S('close'));
     els.closer.setAttribute('title', S('close'));
@@ -286,10 +290,15 @@
     focusSoft(els.input);
   }
 
+  /* Set on the way out, applied in the 'close' handler: the closing steps run in a queued task
+     and finish with the browser's own focus restore, which would otherwise land on <body>
+     because the element it wants back — the composer — is inside the window just closed. */
+  var wantFocusBack = false;
+
   function close(refocus) {
     if (!dialog.open) return;
-    try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); }
-    if (refocus !== false) focusSoft(trigger);
+    wantFocusBack = refocus !== false;
+    try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); wantFocusBack = false; focusSoft(trigger); }
   }
 
   trigger.addEventListener('click', function (e) {
@@ -299,9 +308,12 @@
   els.closer.addEventListener('click', function () { close(); });
   dialog.addEventListener('click', function (e) { if (e.target === dialog) close(false); });
   dialog.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
-  /* The native close algorithm restores focus before 'close' fires; this only keeps the
-     rail mark honest. */
-  dialog.addEventListener('close', function () { applyTrigger(); });
+  /* 'close' runs after the browser has put its own focus back, so this is where the mark gets
+     the caret it lost — and it is the only place that keeps aria-expanded honest. */
+  dialog.addEventListener('close', function () {
+    applyTrigger();
+    if (wantFocusBack) { wantFocusBack = false; setTimeout(function () { focusSoft(trigger); }, 0); }
+  });
 
   /* ---------------------------------------------------------------- */
   /* notice lane                                                      */
@@ -329,28 +341,55 @@
   /* Turnstile                                                        */
   /* ---------------------------------------------------------------- */
 
+  /* api.js raises its own load event a few dozen milliseconds before it publishes
+     window.turnstile (measured: 36 ms apart on a warm cache), and it never re-fires for a script
+     that is already in the document. Checking once at either moment therefore refuses a widget
+     that would have rendered a heartbeat later, so the API itself is waited for instead. */
+  function turnstileApi() {
+    var t = global.turnstile;
+    return t && typeof t.render === 'function' ? t : null;
+  }
+
   function loadTurnstile() {
     return new Promise(function (resolve, reject) {
-      if (global.turnstile && global.turnstile.ready) return resolve(global.turnstile);
-      var scripts = doc.getElementsByTagName('script'), i;
-      for (i = 0; i < scripts.length; i++) {
-        if (scripts[i].getAttribute('data-void-turnstile') === '1') {
-          scripts[i].addEventListener('load', function () {
-            global.turnstile && global.turnstile.ready ? resolve(global.turnstile) : reject(new Error('no api'));
-          });
-          scripts[i].addEventListener('error', function () { reject(new Error('blocked')); });
-          return;
-        }
+      var timer = null;
+      var settled = false;
+      function stop() { if (timer) { clearInterval(timer); timer = null; } }
+      function done(api) { stop(); if (!settled) { settled = true; resolve(api); } }
+      function fail(reason) { stop(); if (!settled) { settled = true; reject(new Error(reason)); } }
+
+      var have = turnstileApi();
+      if (have) return done(have);
+
+      var script = null, all = doc.getElementsByTagName('script'), i;
+      for (i = 0; i < all.length; i++) {
+        if (all[i].getAttribute('data-void-turnstile') === '1') { script = all[i]; break; }
       }
-      var s = doc.createElement('script');
-      s.src = CONFIG.turnstileScript + '?render=explicit';
-      s.async = true;
-      s.setAttribute('data-void-turnstile', '1');
-      s.onload = function () {
-        global.turnstile && global.turnstile.ready ? resolve(global.turnstile) : reject(new Error('no api'));
-      };
-      s.onerror = function () { reject(new Error('blocked')); };
-      (doc.head || doc.documentElement).appendChild(s);
+      /* A script that already failed to load will never load on a second wait, and a retry is
+         exactly what the notice button is for, so drop it and ask again. */
+      if (script && script.getAttribute('data-void-turnstile-failed') === '1') {
+        try { script.parentNode.removeChild(script); } catch (e) {}
+        script = null;
+      }
+      if (!script) {
+        script = doc.createElement('script');
+        script.src = CONFIG.turnstileScript + '?render=explicit';
+        script.async = true;
+        script.setAttribute('data-void-turnstile', '1');
+        script.addEventListener('error', function () {
+          script.setAttribute('data-void-turnstile-failed', '1');
+          fail('blocked');
+        });
+        (doc.head || doc.documentElement).appendChild(script);
+      }
+
+      var waited = 0;
+      timer = setInterval(function () {
+        var api = turnstileApi();
+        if (api) return done(api);
+        waited += LIMITS.challengePollMs;
+        if (waited >= LIMITS.challengeWaitMs) fail('no api');
+      }, LIMITS.challengePollMs);
     });
   }
 
@@ -366,14 +405,13 @@
     setStatus(S('verifying'), 'pending');
     return loadTurnstile()
       .then(function (api) {
-        return new Promise(function (resolve) {
-          api.ready(function () { resolve(api); });
-        });
-      })
-      .then(function (api) {
         /* The armed widget is only useful once the token arrives, so this resolves through the
            same waiters as the first arm. Returning straight from render() made every re-arm look
-           like a refused check to the caller that asked for it. */
+           like a refused check to the caller that asked for it.
+           api.ready() is not called, on purpose: Cloudflare throws "Remove async/defer from the
+           Turnstile api.js script tag before using turnstile.ready()" for an async tag, and this
+           tag has to stay async because it is injected when the panel opens. loadTurnstile()
+           already waits until the object carries render(), which is what ready() would promise. */
         return new Promise(function (resolve) {
           challengeWaiters.push(resolve);
           if (widgetId && api.remove) { try { api.remove(widgetId); } catch (e) {} }
@@ -382,7 +420,9 @@
           els.turnstile.hidden = false;
           widgetId = api.render(els.turnstile, {
             sitekey: CONFIG.sitekey,
-            size: 'flex',
+            /* normal | flexible | compact. 'flex' is not one of them and the widget throws
+               TurnstileError on it; 'flexible' is the responsive width this panel wants. */
+            size: 'flexible',
             appearance: 'interaction-only',
             theme: 'dark',
             callback: function (token) {
