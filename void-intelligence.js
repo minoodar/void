@@ -40,7 +40,7 @@
   var devKey = global.__VOID_INTELLIGENCE_SITEKEY__;
   if (typeof devKey === 'string' && /^[A-Za-z0-9_-]{10,32}$/.test(devKey)) CONFIG.sitekey = devKey;
 
-  var LIMITS = { historyKeep: 30, historySend: 6, maxChars: 1800, renderMax: 4000, requestMs: 40000, sessionMs: 15000, challengePollMs: 80, challengeWaitMs: 15000 };
+  var LIMITS = { historyKeep: 30, historySend: 6, maxChars: 1800, renderMax: 4000, requestMs: 40000, sessionMs: 15000, challengePollMs: 80, challengeWaitMs: 15000, challengeTokenMs: 12000 };
   var PLAYER_KEYS = { k: 1, m: 1, n: 1, p: 1, f: 1, w: 1, ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1 };
 
   var STR = {
@@ -62,6 +62,8 @@
       footnote: 'No microphone. No autoplay. This conversation stays in this tab.',
       notConfigured: 'The assistant is not connected yet — its service address still has to be filled in.',
       noTurnstile: 'The human check could not load. Check your connection and try again.',
+      /* The retry button beside this sentence reads "Try again", so it asks in different words. */
+      challengeTimeout: 'The human check is taking too long. Give it another try.',
       offline: 'You appear to be offline.',
       rateLimited: 'Too many requests. Try again in {n}.',
       capacity: 'The assistant has reached today’s limit. It returns tomorrow.',
@@ -99,6 +101,7 @@
       footnote: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو فقط در همین تب می‌ماند.',
       notConfigured: 'دستیار هنوز به سرویسش وصل نشده — نشانی آن باید وارد شود.',
       noTurnstile: 'بررسی انسانی بارگذاری نشد. اتصال را ببین و دوباره تلاش کن.',
+      challengeTimeout: 'بررسی انسانی بیش از حد طول کشید. یک بار دیگر امتحان کن.',
       offline: 'به نظر می‌رسد آفلاین هستید.',
       rateLimited: 'درخواست‌ها زیاد بود. دوباره پس از {n}.',
       capacity: 'دستیار به سقف امروز رسیده است. فردا بازمی‌گردد.',
@@ -157,6 +160,7 @@
   var session = { token: '', expiresAt: 0 };
   var challenge = { state: 'idle', token: '' };
   var challengeWaiters = [];
+  var challengeTimer = null;
   var widgetId = '';
   var busy = false;
   var turnId = 0;
@@ -312,6 +316,9 @@
      the caret it lost — and it is the only place that keeps aria-expanded honest. */
   dialog.addEventListener('close', function () {
     applyTrigger();
+    /* A check that never answered must not outlive the window it was waiting inside: the held
+       text is handed back to Send, and no notice is raised for a door the visitor closed. */
+    if (challenge.state === 'pending') failChallenge('closed', true);
     if (wantFocusBack) { wantFocusBack = false; setTimeout(function () { focusSoft(trigger); }, 0); }
   });
 
@@ -340,6 +347,21 @@
   /* ---------------------------------------------------------------- */
   /* Turnstile                                                        */
   /* ---------------------------------------------------------------- */
+
+  /* The widget either answers, errors, or says nothing at all: api.js can load and the iframe can
+     mount without a callback ever arriving. Only the third case needs a clock, because the first
+     two are already reported by Cloudflare. */
+  function clearChallengeTimer() {
+    if (challengeTimer) { clearTimeout(challengeTimer); challengeTimer = null; }
+  }
+
+  function armChallengeTimer() {
+    clearChallengeTimer();
+    challengeTimer = setTimeout(function () {
+      challengeTimer = null;
+      if (challenge.state === 'pending') failChallenge('timeout');
+    }, LIMITS.challengeTokenMs);
+  }
 
   /* api.js raises its own load event a few dozen milliseconds before it publishes
      window.turnstile (measured: 36 ms apart on a warm cache), and it never re-fires for a script
@@ -426,6 +448,7 @@
             appearance: 'interaction-only',
             theme: 'dark',
             callback: function (token) {
+              clearChallengeTimer();
               challenge.state = 'ready';
               challenge.token = token;
               els.turnstile.hidden = true;
@@ -436,12 +459,17 @@
             'expired-callback': function () { challenge.state = 'expired'; challenge.token = ''; },
             'timeout-callback': function () { challenge.state = 'expired'; challenge.token = ''; }
           });
+          /* Without this the panel sat on "Confirming you are human…" forever, holding the typed
+             message with no explanation and no way out: a silent widget is indistinguishable from
+             a slow one from here, so the wait is bounded and expires into the retry path. */
+          armChallengeTimer();
         });
       })
       .catch(function () { failChallenge(); });
   }
 
-  function failChallenge() {
+  function failChallenge(reason, quiet) {
+    clearChallengeTimer();
     challenge.state = 'failed';
     challenge.token = '';
     els.turnstile.hidden = true;
@@ -453,7 +481,9 @@
       queuedText = '';
       labelSend();
     }
-    showNotice(S('noTurnstile'), true);
+    /* quiet = the visitor walked away rather than being refused, so nothing is announced. */
+    if (quiet) showNotice('', false);
+    else showNotice(reason === 'timeout' ? S('challengeTimeout') : S('noTurnstile'), true);
     drain(false);
   }
 
@@ -468,6 +498,7 @@
   }
 
   function resetChallenge() {
+    clearChallengeTimer();
     challenge = { state: 'idle', token: '' };
     session = { token: '', expiresAt: 0 };
     if (global.turnstile && widgetId && global.turnstile.remove) {
