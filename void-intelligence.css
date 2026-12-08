@@ -366,6 +366,10 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 }
 .void-intelligence__status[data-state="pending"] { color: rgba(var(--vi-gold), .75); }
 .void-intelligence__turnstile { display: flex; justify-content: center; }
+/* An author `display` beats the UA's `[hidden] { display: none }`, so the flag the script sets
+   needs a rule of its own: once the token is in, the widget has to leave the layout instead of
+   staying above the composer as a finished box. Same pattern as __folder and __footnote. */
+.void-intelligence__turnstile[hidden] { display: none; }
 
 /* composer --------------------------------------------------------- */
 
