@@ -78,7 +78,6 @@
       assistant: 'Void',
       copy: 'Copy',
       copied: 'Copied',
-      examples: ['Songs like a rainstorm I can write to', 'Help me finish this second verse', 'A Suno prompt for a 90s Persian ballad'],
       ariaLabel: 'Void Intelligence — music and songwriting assistant',
       inputLabel: 'Message for Void Intelligence',
       statusLabel: 'Assistant status'
@@ -116,7 +115,6 @@
       assistant: 'وید',
       copy: 'کپی',
       copied: 'کپی شد',
-      examples: ['آهنگ‌هایی مثل یک باران که بتوانم رویش بنویسم', 'در تمام کردن بند دوم کمکم کن', 'یک پرامپت Suno برای بالاد فارسی دههٔ هفتاد'],
       ariaLabel: 'هوش کهکشانی — دستیار موسیقی و ترانه‌سرایی',
       inputLabel: 'پیام به هوش کهکشانی',
       statusLabel: 'وضعیت دستیار'
@@ -133,7 +131,6 @@
     log: dialog.querySelector('.void-intelligence__log'),
     empty: dialog.querySelector('.void-intelligence__empty'),
     emptyText: dialog.querySelector('.void-intelligence__empty-text'),
-    examples: dialog.querySelector('.void-intelligence__examples'),
     status: dialog.querySelector('.void-intelligence__status'),
     input: dialog.querySelector('.void-intelligence__input'),
     counter: dialog.querySelector('.void-intelligence__count'),
@@ -146,9 +143,11 @@
     noticeRetry: dialog.querySelector('.void-intelligence__notice-retry'),
     turnstile: dialog.querySelector('.void-intelligence__turnstile'),
     footnote: dialog.querySelector('.void-intelligence__footnote'),
+    presence: dialog.querySelector('.void-intelligence__presence'),
+    presenceCanvas: dialog.querySelector('.void-intelligence__presence-canvas'),
     panel: dialog.querySelector('.void-intelligence__panel')
   };
-  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'examples', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'folder', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
+  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'folder', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
   for (var ri = 0; ri < required.length; ri++) {
     if (!els[required[ri]]) return;
   }
@@ -172,6 +171,11 @@
   var turnId = 0;
   var retryText = '';
   var queuedText = '';
+  /* The filament mark follows the conversation, never a clock. `composing` becomes true the moment
+     the visitor starts writing the next turn, which is what returns the mark from "speaking" to its
+     resting state; it is cleared by an actual send. */
+  var composing = false;
+  var lastPresence = '';
 
   function detectLang() {
     try {
@@ -208,6 +212,232 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* filament presence mark                                           */
+  /* ---------------------------------------------------------------- */
+
+  /* The head carries a small canvas that speaks the same Aperture language as the rest of
+     Void. It is deliberately its own tiny host rather than a client of the global VoidAperture:
+     VoidFilaments is a single stateful engine, and the identity layer on the black disc owns it
+     when ?aperture=1 is on. So this reads the engine only for what it exports as pure data —
+     the compiled segment tables, the palette, the taper and line-gain constants, evalCubic and
+     easeInOutCubic — and keeps its own morph state on a private canvas, so the two never fight
+     over one frame budget. Nothing here mutates VoidFilaments or the disc. */
+  var FIL_SCRIPT = 'void-filaments.js?v=20261204b';
+  var PRESENCE_FILL = 0.72;   /* the engine's own envelope: 1.0 of the disc's own geometry */
+  var PRESENCE_ALPHA = 0.66;  /* master alpha: restrained, never a bright fill */
+  var PRESENCE_WEIGHT = 2.35; /* widths are tuned for a 440px disc; a 62px mark needs lifting */
+  var PRESENCE_SAMPLES = 24;  /* points per segment: enough for a smooth hairline at this size */
+
+  function reducedMotion() {
+    try {
+      var mq = global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)');
+      return !!(mq && mq.matches);
+    } catch (e) { return false; }
+  }
+  function lowFx() {
+    try { return doc.documentElement.classList.contains('void-lowfx'); } catch (e) { return false; }
+  }
+
+  var Presence = (function () {
+    var canvas = els.presenceCanvas;
+    var ctx = null;
+    if (canvas && canvas.getContext) { try { ctx = canvas.getContext('2d'); } catch (e) { ctx = null; } }
+    var FIL = null, loading = null;
+    var cssSize = 0, dpr = 1;
+    var cur = 'Concentric', from = 'Concentric';
+    var t0 = 0, morphing = false, running = false, raf = 0;
+    var MORPH_MS = 760;
+
+    if (!ctx) return { ready: false, setForm: function () {}, update: function () {}, stop: function () {} };
+
+    function nowMs() { return global.performance && performance.now ? performance.now() : Date.now(); }
+    function isStatic() { return reducedMotion() || lowFx() || doc.hidden === true; }
+
+    function load() {
+      if (FIL) return Promise.resolve(FIL);
+      if (loading) return loading;
+      if (global.VoidFilaments && global.VoidFilaments.segments) {
+        FIL = global.VoidFilaments; return Promise.resolve(FIL);
+      }
+      loading = new Promise(function (resolve) {
+        function done() {
+          FIL = (global.VoidFilaments && global.VoidFilaments.segments) ? global.VoidFilaments : null;
+          loading = null; resolve(FIL);
+        }
+        var existing = doc.querySelector('script[data-void-filaments]');
+        if (existing && global.VoidFilaments) return done();
+        var s = existing;
+        if (!s) {
+          s = doc.createElement('script');
+          s.src = FIL_SCRIPT;
+          s.async = true;
+          s.setAttribute('data-void-filaments', '1');
+          (doc.head || doc.documentElement).appendChild(s);
+        }
+        s.addEventListener('load', done);
+        s.addEventListener('error', function () { loading = null; resolve(null); });
+      });
+      return loading;
+    }
+
+    /* Read live rather than cached: the engine's table can be re-pointed by a geometry-variant
+       switch, and segments() is a property lookup on a prebuilt array, so there is nothing to gain
+       by holding a reference that could go stale. */
+    function flat(name) {
+      if (!FIL) return null;
+      var seg = FIL.segments(name);
+      return (seg && seg.length) ? seg : null;
+    }
+
+    function measure() {
+      var r = canvas.getBoundingClientRect();
+      var w = Math.max(1, Math.round(r.width));
+      var d = Math.min(2, global.devicePixelRatio || 1);
+      if (w === cssSize && d === dpr) return;
+      cssSize = w; dpr = d;
+      canvas.width = Math.round(w * d);
+      canvas.height = Math.round(w * d);
+      ctx.setTransform(d, 0, 0, d, 0, 0);
+    }
+
+    function mix(a, b, e) { return [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e]; }
+
+    /* Same stroke algebra as void-filaments.js draw()/filamentPoints()/strokePoints(): the
+       interpolation of control points and weight, the sin(u*PI)^TAPER_EXP taper, the width from
+       WIDTH_SHAPE and lineGain, the 0.55+0.45*taper alpha, the additive 'lighter' composite and the
+       circular clip. Two adaptations, both deliberate: the widths are lifted by PRESENCE_WEIGHT
+       because they are authored for a 440px disc and would all collapse onto THIN_FLOOR at 62px,
+       and the bright source-over core pass is omitted — at this size it lands under a device pixel.
+       The reference's Lips/Ear shimmer is dropped too: a 4.2 rad/s jitter is exactly the
+       high-frequency motion a small resting mark should not carry. */
+    function render(now) {
+      if (!ctx || !FIL) return;
+      measure();
+      var staticFrame = isStatic();
+      var t = staticFrame ? 0 : now * 0.001;
+      var e = 1;
+      if (morphing && !staticFrame) e = FIL.easeInOutCubic(Math.min(1, (now - t0) / MORPH_MS));
+      var a = flat(from) || flat(cur), b = flat(cur);
+      if (!a || !b) return;
+      var C = FIL.constants, ec = FIL.evalCubic;
+      var WS = C.WIDTH_SHAPE || { base: 0.18, taper: 1.10 };
+      var LIFT = C.COL_LIFT || { silver: [222, 238, 252], blue: [96, 154, 206] };
+      var cx = cssSize / 2, cy = cssSize / 2, apR = cssSize * 0.5;
+      var scale = apR * (PRESENCE_FILL / (C.ENVELOPE || 0.72)) * 0.96;
+      var gain = C.lineGain ? C.lineGain(apR) : 2.1;
+      var breath = Math.sin(t * Math.PI * 2 * (C.BREATH_HZ || 0.12)) * (C.BREATH_AMP || 0.018);
+      var floor = C.THIN_FLOOR || 0.62;
+      var n = Math.min(a.length, b.length), k, i;
+      ctx.clearRect(0, 0, cssSize, cssSize);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, apR, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      for (k = 0; k < n; k++) {
+        var sa = a[k], sb = b[k];
+        var p0 = mix(sa.p0, sb.p0, e), c1 = mix(sa.c1, sb.c1, e), c2 = mix(sa.c2, sb.c2, e), p1 = mix(sa.p1, sb.p1, e);
+        var weight = sa.weight + (sb.weight - sa.weight) * e;
+        var base = LIFT[e < 0.5 ? sa.colorRole : sb.colorRole] || LIFT.blue;
+        var prevX = 0, prevY = 0, hasPrev = false;
+        for (i = 0; i <= PRESENCE_SAMPLES; i++) {
+          var u = i / PRESENCE_SAMPLES;
+          var p = ec(p0, c1, c2, p1, u);
+          var taper = Math.pow(Math.sin(u * Math.PI), C.TAPER_EXP || 0.62);
+          var x = cx + p[0] * (1 + breath) * scale, y = cy + p[1] * (1 + breath) * scale;
+          var w = Math.max(floor, weight * (WS.base + WS.taper * taper) * (apR / 220) * 1.15 * gain) * PRESENCE_WEIGHT;
+          if (hasPrev) {
+            var midAlpha = PRESENCE_ALPHA * 0.96 * (0.55 + 0.45 * taper);
+            if (midAlpha > 0.002) {
+              ctx.beginPath();
+              ctx.moveTo(prevX, prevY);
+              ctx.lineTo(x, y);
+              ctx.strokeStyle = 'rgba(' + base[0] + ', ' + base[1] + ', ' + base[2] + ', ' + midAlpha.toFixed(3) + ')';
+              ctx.lineWidth = w;
+              ctx.stroke();
+            }
+          }
+          prevX = x; prevY = y; hasPrev = true;
+        }
+      }
+      ctx.restore();
+    }
+
+    /* Idle (Concentric) freezes once settled — a resting mark costs nothing. Thinking and
+       speaking keep a gentle loop alive so the form breathes while there is something happening. */
+    function shouldRun() { return dialog.open && !isStatic() && (morphing || cur !== 'Concentric'); }
+
+    function stopLoop() {
+      if (raf) { global.cancelAnimationFrame(raf); raf = 0; }
+      running = false;
+    }
+    function frame() {
+      if (!running) return;
+      var t = nowMs();
+      render(t);
+      if (morphing && (t - t0) >= MORPH_MS) { morphing = false; from = cur; }
+      if (!shouldRun()) { stopLoop(); render(nowMs()); return; }
+      raf = global.requestAnimationFrame(frame);
+    }
+    function startLoop() {
+      if (running || !shouldRun()) return;
+      running = true;
+      raf = global.requestAnimationFrame(frame);
+    }
+
+    function update() {
+      if (!ctx) return;
+      if (!dialog.open) { stopLoop(); return; }
+      if (!FIL) { load().then(function (f) { if (f) { from = cur; render(nowMs()); startLoop(); } }); return; }
+      measure();
+      if (isStatic()) { stopLoop(); render(nowMs()); return; }
+      startLoop();
+    }
+
+    function setForm(name) {
+      if (!name || name === cur) { if (name === cur) update(); return; }
+      if (isStatic() || !FIL) { from = name; cur = name; morphing = false; }
+      else { from = cur; cur = name; t0 = nowMs(); morphing = true; }
+      update();
+    }
+
+    return {
+      ready: true,
+      setForm: setForm,
+      update: update,
+      stop: function () { stopLoop(); }
+    };
+  })();
+
+  function presenceFormFor(state) {
+    if (state === 'thinking') return 'Owl';
+    if (state === 'speaking') return 'Lips';
+    return 'Concentric';
+  }
+
+  /* One place decides the mark, from real lifecycle facts only: submitted and processing ->
+     thinking; a completed answer on screen -> speaking; everything else (open, error, retry,
+     new conversation, the visitor starting the next message) -> the resting Concentric eye. */
+  function presenceState() {
+    if (!dialog.open) return 'off';
+    if (busy) return 'thinking';
+    var last = history.length ? history[history.length - 1] : null;
+    if (!composing && last && last.role === 'assistant' && last.state === 'done') return 'speaking';
+    return 'idle';
+  }
+
+  function syncPresence() {
+    var st = presenceState();
+    if (st !== lastPresence) {
+      lastPresence = st;
+      if (st === 'off') dialog.removeAttribute('data-presence');
+      else dialog.setAttribute('data-presence', st);
+    }
+    Presence.setForm(presenceFormFor(st));
+  }
+
+  /* ---------------------------------------------------------------- */
   /* static text                                                      */
   /* ---------------------------------------------------------------- */
 
@@ -230,7 +460,6 @@
     els.noticeRetry.textContent = S('retry');
     if (els.footnote) els.footnote.textContent = S('footnote');
     labelSend();
-    renderExamples();
     renderLog();
     applyTrigger();
   }
@@ -245,25 +474,6 @@
     trigger.setAttribute('aria-expanded', dialog.open ? 'true' : 'false');
     trigger.setAttribute('aria-label', S('ariaLabel'));
     trigger.setAttribute('title', S('title'));
-  }
-
-  function renderExamples() {
-    var list = S('examples') || [];
-    els.examples.textContent = '';
-    list.forEach(function (text) {
-      var b = doc.createElement('button');
-      b.type = 'button';
-      b.className = 'void-intelligence__example';
-      b.setAttribute('dir', 'auto');
-      b.textContent = text;
-      b.addEventListener('click', function () {
-        els.input.value = text;
-        grow();
-        count();
-        focusSoft(els.input);
-      });
-      els.examples.appendChild(b);
-    });
   }
 
   /* ---------------------------------------------------------------- */
@@ -286,6 +496,7 @@
       try { dialog.showModal(); } catch (e) { dialog.setAttribute('open', ''); }
     }
     applyTrigger();
+    syncPresence();
     if (!configured()) {
       showNotice(S('notConfigured'), false);
       els.input.disabled = true;
@@ -322,6 +533,7 @@
      the caret it lost — and it is the only place that keeps aria-expanded honest. */
   dialog.addEventListener('close', function () {
     applyTrigger();
+    syncPresence();
     /* A check that never answered must not outlive the window it was waiting inside: the held
        text is handed back to Send, and no notice is raised for a door the visitor closed. */
     if (challenge.state === 'pending') failChallenge('closed', true);
@@ -347,7 +559,11 @@
     showNotice('', false);
     resetChallenge();
     ensureReady();
+    syncPresence();
+    /* A turn that failed before it was created leaves its text in the input; a turn that was
+       refused hands it back as retryText. Either way the button re-sends the same message. */
     if (retryText) submit(retryText);
+    else if (els.input.value) submit(els.input.value);
   });
 
   /* ---------------------------------------------------------------- */
@@ -578,7 +794,6 @@
     els.log.textContent = '';
     var hasTurns = history.length > 0;
     els.empty.hidden = hasTurns;
-    els.examples.hidden = hasTurns;
     history.slice(-LIMITS.renderMax).forEach(function (turn) {
       els.log.appendChild(renderTurn(turn));
     });
@@ -837,8 +1052,10 @@
     retryText = '';
     labelSend();
     busy = true;
+    composing = false;
     els.send.disabled = true;
     els.clear.disabled = true;
+    syncPresence();
 
     var question = { role: 'user', text: body, state: 'done', id: 'u' + (turnId++) };
     history.push(question);
@@ -923,10 +1140,13 @@
       resetChallenge();
     }
     if (kind === 'offline') showNotice(message, true);
+    /* A completed answer is not an error state: nothing may be left standing under the log. */
+    else if (reply.state === 'done') showNotice('', false);
     els.send.disabled = false;
     labelSend();
     renderLog();
     focusSoft(els.input);
+    syncPresence();
   }
 
   els.send.addEventListener('click', function () { submit(); });
@@ -944,17 +1164,20 @@
     if (retryText) { retryText = ''; labelSend(); }
     grow();
     count();
+    if (!busy && !composing) { composing = true; syncPresence(); }
   });
 
   els.clear.addEventListener('click', function () {
     history = [];
     retryText = '';
     queuedText = '';
+    composing = false;
     resetChallenge();
     showNotice('', false);
     labelSend();
     renderLog();
     setStatus(S('cleared'), 'idle');
+    syncPresence();
     setTimeout(function () { if (els.status.textContent === S('cleared')) setStatus('', ''); }, 1800);
     focusSoft(els.input);
   });
@@ -1006,6 +1229,17 @@
     verificationProbe = null;
     retryText = '';
     queuedText = '';
+    Presence.stop();
+  });
+
+  /* A backgrounded tab has no frames to draw and a resized panel has a canvas to remeasure;
+     both are handled without a timer of their own. */
+  doc.addEventListener('visibilitychange', function () {
+    if (!dialog.open) return;
+    if (doc.hidden) Presence.stop(); else Presence.update();
+  });
+  global.addEventListener('resize', function () {
+    if (dialog.open) Presence.update();
   });
 
   paintStatic();
