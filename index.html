@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209e">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209h">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -1055,8 +1055,77 @@
           <button class="void-intelligence__send" type="button">Send</button>
         </div>
       </div>
-      <p class="void-intelligence__footnote">No microphone. No autoplay. This conversation stays in this tab.</p>
+      <div class="void-intelligence__foot">
+        <p class="void-intelligence__footnote">No microphone. No autoplay. This conversation stays in this tab.</p>
+        <button class="void-intelligence__gear" type="button" aria-haspopup="dialog" aria-expanded="false"
+                aria-label="Settings and data" title="Settings and data">
+          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <circle cx="10" cy="10" r="2.4" />
+            <path d="M10 2.9v1.6M10 15.5v1.6M17.1 10h-1.6M4.5 10H2.9M15 5l-1.1 1.1M6.1 13.9 5 15M15 15l-1.1-1.1M6.1 6.1 5 5" />
+          </svg>
+        </button>
+      </div>
     </div>
+
+    <dialog class="void-intelligence__manage" aria-labelledby="void-intelligence-manage-title">
+      <div class="void-intelligence__manage-panel">
+        <div class="void-intelligence__manage-head">
+          <h3 id="void-intelligence-manage-title" class="void-intelligence__manage-title">Settings &amp; data</h3>
+          <button class="void-intelligence__manage-close" type="button" aria-label="Close settings">&#215;</button>
+        </div>
+        <div class="void-intelligence__manage-body">
+          <section class="void-intelligence__manage-section">
+            <h4 class="void-intelligence__manage-heading">Conversation history</h4>
+            <p class="void-intelligence__manage-note">Open the saved conversations in this window.</p>
+            <button class="void-intelligence__manage-open void-intelligence__manage-history" type="button">Open conversation history</button>
+          </section>
+          <section class="void-intelligence__manage-section">
+            <h4 class="void-intelligence__manage-heading">Prompt library</h4>
+            <p class="void-intelligence__manage-note">Open the prompts saved in this browser.</p>
+            <button class="void-intelligence__manage-open void-intelligence__manage-prompts" type="button">Open prompt library</button>
+          </section>
+          <section class="void-intelligence__manage-section void-intelligence__manage-backup">
+            <h4 class="void-intelligence__manage-heading">Backup &amp; restore</h4>
+            <p class="void-intelligence__manage-note">Files stay in this browser. Nothing is uploaded.</p>
+            <p class="void-intelligence__manage-memory" hidden></p>
+            <div class="void-intelligence__manage-actions">
+              <button class="void-intelligence__manage-action void-intelligence__manage-export-history" type="button">Export conversation history</button>
+              <button class="void-intelligence__manage-action void-intelligence__manage-import-history" type="button">Import conversation history</button>
+              <button class="void-intelligence__manage-action void-intelligence__manage-export-prompts" type="button">Export prompt library</button>
+              <button class="void-intelligence__manage-action void-intelligence__manage-import-prompts" type="button">Import prompt library</button>
+            </div>
+            <input class="void-intelligence__manage-file" type="file" accept="application/json,.json" hidden>
+            <p class="void-intelligence__manage-status" role="status" aria-live="polite" hidden></p>
+            <div class="void-intelligence__manage-preview" hidden>
+              <p class="void-intelligence__manage-preview-text"></p>
+              <div class="void-intelligence__manage-modes" role="radiogroup" aria-labelledby="void-intelligence-manage-mode-label">
+                <span id="void-intelligence-manage-mode-label" class="void-intelligence__manage-modes-label">Restore mode</span>
+                <label class="void-intelligence__manage-mode">
+                  <input type="radio" name="void-intelligence-restore-mode" value="merge" checked>
+                  <span class="void-intelligence__manage-mode-text"></span>
+                </label>
+                <label class="void-intelligence__manage-mode">
+                  <input type="radio" name="void-intelligence-restore-mode" value="replace">
+                  <span class="void-intelligence__manage-mode-text"></span>
+                </label>
+              </div>
+              <p class="void-intelligence__manage-mode-note"></p>
+              <div class="void-intelligence__manage-preview-actions">
+                <button class="void-intelligence__manage-cancel" type="button">Cancel</button>
+                <button class="void-intelligence__manage-restore" type="button">Restore</button>
+              </div>
+            </div>
+            <div class="void-intelligence__manage-confirm" hidden>
+              <p class="void-intelligence__manage-confirm-text"></p>
+              <div class="void-intelligence__manage-confirm-actions">
+                <button class="void-intelligence__manage-confirm-cancel" type="button">Cancel</button>
+                <button class="void-intelligence__manage-confirm-replace" type="button">Replace</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
   </dialog>
 
   <div id="void-golden-status" role="status" aria-live="polite" aria-hidden="true">
@@ -1978,8 +2047,8 @@
        (IndexedDB on this origin, no identifiers) and restored on the next visit; if that
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
-  <script src="void-intelligence-store.js?v=20261209e" defer></script>
-  <script src="void-intelligence.js?v=20261209e" defer></script>
+  <script src="void-intelligence-store.js?v=20261209h" defer></script>
+  <script src="void-intelligence.js?v=20261209h" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
