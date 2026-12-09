@@ -14,8 +14,8 @@
    unavailable the panel keeps working in memory for the life of the page.
 
    Recommendations arrive only as ids the server matched against the live Golden Folder
-   catalogue. Nothing here invents an id, and a result opens the Golden Folder through its
-   own existing button rather than starting playback behind the visitor's back.
+   catalogue. Nothing here invents an id, opens the Golden Folder, or starts playback: the
+   catalogue stays behind the visitor's own choice.
 
    Both CONFIG values are the live production ones: the Worker at this host answers /health
    ready, and the sitekey is the public half of the owner's Turnstile widget. If either is ever
@@ -58,8 +58,6 @@
       clear: 'New conversation',
       cleared: 'Started a new conversation.',
       retry: 'Try again',
-      folder: 'Open the Golden Folder',
-      folderBusy: 'The Golden Folder is not available right now.',
       picks: 'From the Golden Folder',
       footnote: 'No microphone. No autoplay. This conversation is saved in this browser on this device.',
       footnoteTab: 'No microphone. No autoplay. This conversation stays in this tab.',
@@ -112,8 +110,6 @@
       clear: 'گفت‌وگوی تازه',
       cleared: 'گفت‌وگوی تازه آغاز شد.',
       retry: 'دوباره',
-      folder: 'باز کردن پوشهٔ طلایی',
-      folderBusy: 'پوشهٔ طلایی همین حالا در دسترس نیست.',
       picks: 'از پوشهٔ طلایی',
       footnote: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو در همین مرورگر روی همین دستگاه ذخیره می‌شود.',
       footnoteTab: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو فقط در همین تب می‌ماند.',
@@ -171,7 +167,6 @@
     send: dialog.querySelector('.void-intelligence__send'),
     clear: dialog.querySelector('.void-intelligence__clear'),
     closer: dialog.querySelector('.void-intelligence__close'),
-    folder: dialog.querySelector('.void-intelligence__folder'),
     notice: dialog.querySelector('.void-intelligence__notice'),
     noticeText: dialog.querySelector('.void-intelligence__notice-text'),
     noticeRetry: dialog.querySelector('.void-intelligence__notice-retry'),
@@ -195,7 +190,7 @@
     historyCancel: dialog.querySelector('.void-intelligence__history-cancel'),
     historyDeleteAll: dialog.querySelector('.void-intelligence__history-delete-all')
   };
-  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'folder', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
+  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
   for (var ri = 0; ri < required.length; ri++) {
     if (!els[required[ri]]) return;
   }
@@ -535,7 +530,6 @@
        as text spills over the close button and past the panel edge. */
     els.clear.setAttribute('aria-label', S('clear'));
     els.clear.setAttribute('title', S('clear'));
-    els.folder.textContent = S('folder');
     els.closer.setAttribute('aria-label', S('close'));
     els.closer.setAttribute('title', S('close'));
     els.noticeRetry.textContent = S('retry');
@@ -1729,26 +1723,6 @@
     pendingDelete = { type: 'all' };
     drawHistory();
     focusSoft(els.historyConfirmDelete);
-  });
-
-  /* The page's own Golden Folder API is the target, not the rail button: the rail is
-     reveal-gated and can be collapsed while this panel is open, and a synthetic click on a
-     hidden control does nothing. VoidGolden.open() shows the same window the mark shows and
-     starts no audio. The click is kept only as a fallback for an older page. */
-  els.folder.addEventListener('click', function () {
-    var modal = doc.getElementById('void-golden-modal');
-    var golden = global.VoidGolden;
-    var opened = false;
-    if (golden && typeof golden.open === 'function') {
-      try { golden.open(); opened = !modal || modal.open; } catch (e) { opened = false; }
-    }
-    if (!opened) {
-      var link = doc.getElementById('void-golden-folder');
-      if (link && !link.disabled) { try { link.click(); opened = !modal || modal.open; } catch (e) { opened = false; } }
-    }
-    if (!opened) { setStatus(S('folderBusy'), 'idle'); return; }
-    /* Two stacked windows read as one broken window, so the assistant steps aside. */
-    close(false);
   });
 
   /* ---------------------------------------------------------------- */

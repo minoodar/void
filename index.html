@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209b">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209c">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -941,8 +941,8 @@
        transcript: the conversation lives in this tab's memory and holds only the last few turns
        when it sends. The
        recommendation list is rendered from ids the server matched against the live Golden
-       Folder catalogue, never from ids invented here, and the folder button activates the
-       existing #void-golden-folder control rather than starting audio. Like the destinations
+       Folder catalogue, never from ids invented here, and this panel opens no window of its
+       own and starts no audio. Like the destinations
        window, this is a direct child of <body> and is named in the two void-music.css
        allowlists and in the player's sweep so Music Mode neither fades it out nor sweeps it
        away. -->
@@ -1004,7 +1004,6 @@
                   placeholder="Describe a mood, a song, a line that is not landing…"></textarea>
         <div class="void-intelligence__actions">
           <span class="void-intelligence__count" aria-hidden="true"></span>
-          <button class="void-intelligence__folder" type="button" aria-haspopup="dialog">Open the Golden Folder</button>
           <button class="void-intelligence__send" type="button">Send</button>
         </div>
       </div>
@@ -1932,7 +1931,7 @@
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
   <script src="void-intelligence-store.js?v=20261209a" defer></script>
-  <script src="void-intelligence.js?v=20261209b" defer></script>
+  <script src="void-intelligence.js?v=20261209c" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
