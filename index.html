@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209c">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209e">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -957,6 +957,11 @@
           <p class="void-intelligence__hint">Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do</p>
         </div>
         <div class="void-intelligence__head-actions">
+          <button class="void-intelligence__prompts-open" type="button" aria-label="Prompt library" title="Prompt library" aria-expanded="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M6.2 3.6h7.6a1.3 1.3 0 0 1 1.3 1.3v11.5l-5.1-3-5.1 3V4.9a1.3 1.3 0 0 1 1.3-1.3Z" />
+            </svg>
+          </button>
           <button class="void-intelligence__history-open" type="button" aria-label="Conversation history" title="Conversation history" aria-expanded="false">
             <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M10 5.4V10l3 1.7" />
@@ -987,6 +992,49 @@
           </div>
         </div>
         <button class="void-intelligence__history-delete-all" type="button">Delete all conversations</button>
+      </section>
+      <section class="void-intelligence__prompts" aria-label="Prompt library">
+        <div class="void-intelligence__prompts-head">
+          <button class="void-intelligence__prompts-back" type="button" aria-label="Back to the conversation" title="Back to the conversation">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3 5 8l5 5" /></svg>
+          </button>
+          <span class="void-intelligence__prompts-title">Prompt library</span>
+          <button class="void-intelligence__prompts-new" type="button">New</button>
+        </div>
+        <div class="void-intelligence__prompts-tools">
+          <input class="void-intelligence__prompts-search" type="search" dir="auto" maxlength="80"
+                 autocomplete="off" spellcheck="false" aria-label="Search prompts" placeholder="Search prompts…">
+        </div>
+        <p class="void-intelligence__prompts-note" hidden></p>
+        <div class="void-intelligence__prompts-filters" role="group" aria-label="Filter by category"></div>
+        <ul class="void-intelligence__prompts-list" role="list"></ul>
+        <p class="void-intelligence__prompts-empty" hidden></p>
+        <div class="void-intelligence__prompts-confirm" hidden>
+          <p class="void-intelligence__prompts-confirm-text"></p>
+          <div class="void-intelligence__prompts-confirm-actions">
+            <button class="void-intelligence__prompts-cancel" type="button">Cancel</button>
+            <button class="void-intelligence__prompts-confirm-delete" type="button">Delete</button>
+          </div>
+        </div>
+        <div class="void-intelligence__prompts-form" hidden>
+          <label class="void-intelligence__prompts-field">
+            <span class="void-intelligence__prompts-label void-intelligence__prompts-name-label">Title</span>
+            <input class="void-intelligence__prompts-name" type="text" dir="auto" maxlength="80" autocomplete="off">
+          </label>
+          <label class="void-intelligence__prompts-field void-intelligence__prompts-field--category">
+            <span class="void-intelligence__prompts-label void-intelligence__prompts-category-label">Category</span>
+            <select class="void-intelligence__prompts-category"></select>
+          </label>
+          <label class="void-intelligence__prompts-field">
+            <span class="void-intelligence__prompts-label void-intelligence__prompts-text-label">Prompt text</span>
+            <textarea class="void-intelligence__prompts-text" rows="4" dir="auto" maxlength="8000"></textarea>
+          </label>
+          <p class="void-intelligence__prompts-form-note" hidden></p>
+          <div class="void-intelligence__prompts-form-actions">
+            <button class="void-intelligence__prompts-form-cancel" type="button">Cancel</button>
+            <button class="void-intelligence__prompts-form-save" type="button">Save</button>
+          </div>
+        </div>
       </section>
       <div class="void-intelligence__empty">
         <p class="void-intelligence__empty-text">Ask about music, or bring a lyric to work on.</p>
@@ -1930,8 +1978,8 @@
        (IndexedDB on this origin, no identifiers) and restored on the next visit; if that
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
-  <script src="void-intelligence-store.js?v=20261209a" defer></script>
-  <script src="void-intelligence.js?v=20261209c" defer></script>
+  <script src="void-intelligence-store.js?v=20261209e" defer></script>
+  <script src="void-intelligence.js?v=20261209e" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
