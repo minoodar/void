@@ -49,7 +49,7 @@
     en: {
       title: 'Void Intelligence',
       intro: 'Ask about music, or bring a lyric to work on.',
-      hint: 'Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do',
+      hint: 'Explore music. Create something new.',
       placeholder: 'Describe a mood, a song, a line that is not landing…',
       send: 'Send',
       thinking: 'Thinking…',
@@ -193,7 +193,7 @@
     fa: {
       title: 'هوش کهکشانی',
       intro: 'دربارهٔ موسیقی بپرس، یا یک ترانه برای کار کردن بیاور.',
-      hint: 'کشف و پیشنهاد موسیقی · هنرمند، ژانر و صحنه · ترانه‌سرایی و شعر · پرامپت برای هوش مصنوعی موسیقی · کاری از این ابزارها برنمی‌آید',
+      hint: 'موسیقی را کشف کن. چیزی تازه بساز.',
       placeholder: 'یک حال‌وهوا، یک آهنگ، یا بندی که نمی‌نشیند را بنویس…',
       send: 'بفرست',
       thinking: 'دارد فکر می‌کند…',

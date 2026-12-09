@@ -268,17 +268,28 @@ export default async function (ctx) {
 
   /* ================= A. the one new control ================= */
 
-  say('A1 the gear is a single control in the lower utility row', await evl(`
-    var foot = document.querySelector('.void-intelligence__foot');
-    var gear = foot && foot.querySelector('.void-intelligence__gear');
+  say('A1 the gear is a single control at the end of the head action row', await evl(`
+    var gears = document.querySelectorAll('.void-intelligence__gear');
+    var gear = gears[0];
+    if (!gear) return false;
+    var row = document.querySelector('.void-intelligence__head-actions');
+    var close = document.querySelector('.void-intelligence__close');
     var composer = document.querySelector('.void-intelligence__composer');
-    return !!gear && gear.parentNode === foot &&
+    var icons = row ? row.querySelectorAll('button') : [];
+    var neighbor = icons[icons.length - 2];
+    if (!row || gear.parentNode !== row || !close || !neighbor) return false;
+    var r = gear.getBoundingClientRect();
+    var n = neighbor.getBoundingClientRect();
+    return gears.length === 1 &&
+      icons[icons.length - 1] === close && neighbor === gear &&
       gear.tagName === 'BUTTON' && gear.type === 'button' &&
       gear.getAttribute('aria-haspopup') === 'dialog' &&
       gear.getAttribute('aria-expanded') === 'false' &&
       gear.getAttribute('aria-label') === 'Settings and data' &&
-      gear.getBoundingClientRect().width > 0 &&
-      !composer.contains(gear);`));
+      r.width === n.width && r.height === n.height && r.height >= 30 &&
+      Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) <= 1 &&
+      !composer.contains(gear) &&
+      !document.querySelector('.void-intelligence__foot');`));
   say('A2 the composer still holds only the counter and Send', await evl(`
     var actions = document.querySelector('.void-intelligence__actions');
     return actions.children.length === 2 &&
@@ -295,6 +306,13 @@ export default async function (ctx) {
     var note = document.querySelector('.void-intelligence__footnote');
     return note.textContent.indexOf('No microphone') === 0 &&
       note.textContent.indexOf('this browser on this device') !== -1;`));
+  say('A5 the subtitle is one short, single line', await evl(`
+    var hint = document.querySelector('.void-intelligence__hint');
+    var size = parseFloat(window.getComputedStyle(hint).fontSize);
+    return hint.textContent === 'Explore music. Create something new.' &&
+      hint.offsetParent !== null &&
+      hint.scrollWidth <= hint.clientWidth + 1 &&
+      hint.getBoundingClientRect().height <= size * 1.6 + 0.5;`));
 
   /* ================= B. open, focus, close ================= */
 
@@ -549,19 +567,103 @@ export default async function (ctx) {
     return panel.getAttribute('dir') === 'rtl' && dir === 'rtl' &&
       document.querySelector('.void-intelligence__gear').getAttribute('aria-label') === 'تنظیمات و داده‌ها' &&
       title.textContent === 'تنظیمات و داده‌ها' &&
+      document.querySelector('.void-intelligence__hint').textContent === 'موسیقی را کشف کن. چیزی تازه بساز.' &&
       document.querySelector('.void-intelligence__manage-history').textContent.indexOf('تاریخچه') !== -1;`));
+  say('I1b the RTL head row mirrors with the gear beside Close', await evl(`
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var close = document.querySelector('.void-intelligence__close').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
+    return close.right <= gear.left + 0.5 && gear.right <= clear.left + 0.5 &&
+      row.left <= close.left && clear.right <= row.right + 0.5;`));
   await closeManage();
+  await ctx.shot('header-rtl');
   await evl("window.VoidIntelligence.setLang('en'); return true;");
   await ctx.waitFor("document.querySelector('.void-intelligence__manage-title').textContent === 'Settings & data'",
     'English restored', 4000);
   say('I2 English lays the gateway out left-to-right', await evl(`
     return document.getElementById('void-intelligence').getAttribute('dir') === 'ltr' &&
-      window.getComputedStyle(document.querySelector('.void-intelligence__manage')).direction === 'ltr';`));
+      window.getComputedStyle(document.querySelector('.void-intelligence__manage')).direction === 'ltr' &&
+      document.querySelector('.void-intelligence__hint').textContent === 'Explore music. Create something new.';`));
+  say('I2b the LTR head row keeps the gear last before Close', await evl(`
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var close = document.querySelector('.void-intelligence__close').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
+    return clear.right <= gear.left + 0.5 && gear.right <= close.left + 0.5 &&
+      clear.left >= row.left - 0.5 && close.right <= row.right + 0.5;`));
+  await ctx.shot('header-ltr');
 
   /* ================= J. sizes ================= */
 
   await ctx.setViewport(360, 640, true);
   await ctx.evaljs('new Promise(function (resolve) { setTimeout(resolve, 160); })');
+  say('J1b the 360px head wraps to a full-width tool row', await evl(`
+    var head = document.querySelector('.void-intelligence__head').getBoundingClientRect();
+    var titles = document.querySelector('.void-intelligence__titles').getBoundingClientRect();
+    var row = document.querySelector('.void-intelligence__head-actions');
+    var rect = row.getBoundingClientRect();
+    var hint = document.querySelector('.void-intelligence__hint');
+    var buttons = row.querySelectorAll('button');
+    var smallest = 999;
+    for (var i = 0; i < buttons.length; i++) {
+      var b = buttons[i].getBoundingClientRect();
+      if (!b.width || !b.height) return false;
+      if (b.width < smallest) smallest = b.width;
+      if (b.left < -0.5 || b.right > window.innerWidth + 0.5) return false;
+    }
+    var size = parseFloat(window.getComputedStyle(hint).fontSize);
+    return buttons.length === 5 &&
+      rect.top >= titles.bottom - 0.5 &&
+      rect.width >= head.width - 1 &&
+      rect.right <= head.right + 0.5 && rect.left >= head.left - 0.5 &&
+      smallest >= 30 &&
+      hint.offsetParent !== null && hint.scrollWidth <= hint.clientWidth + 1 &&
+      hint.getBoundingClientRect().height <= size * 1.6 + 0.5;`));
+  await ctx.shot('header-mobile');
+  await evl("window.VoidIntelligence.setLang('fa'); return true;");
+  await ctx.evaljs('new Promise(function (resolve) { setTimeout(resolve, 160); })');
+  say('J1c the 360px head mirrors in RTL with the subtitle on one line', await evl(`
+    var panel = document.getElementById('void-intelligence');
+    var titles = document.querySelector('.void-intelligence__titles').getBoundingClientRect();
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var close = document.querySelector('.void-intelligence__close').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
+    var history = document.querySelector('.void-intelligence__history-open').getBoundingClientRect();
+    var prompts = document.querySelector('.void-intelligence__prompts-open').getBoundingClientRect();
+    var hint = document.querySelector('.void-intelligence__hint');
+    var size = parseFloat(window.getComputedStyle(hint).fontSize);
+    return panel.getAttribute('dir') === 'rtl' &&
+      row.top >= titles.bottom - 0.5 &&
+      Math.abs(close.left - row.left) <= 1 &&
+      close.left < gear.left && gear.left < clear.left &&
+      clear.left < history.left && history.left < prompts.left &&
+      prompts.right <= row.right + 0.5 &&
+      hint.textContent === 'موسیقی را کشف کن. چیزی تازه بساز.' &&
+      hint.scrollWidth <= hint.clientWidth + 1 &&
+      hint.getBoundingClientRect().height <= size * 1.6 + 0.5 &&
+      gear.width >= 30 && close.width >= 30;`));
+  await ctx.shot('header-mobile-rtl');
+  await evl("window.VoidIntelligence.setLang('en'); return true;");
+  await ctx.waitFor("document.querySelector('.void-intelligence__hint').textContent === 'Explore music. Create something new.'",
+    'English header restored', 4000);
+  await evl("document.querySelector('.void-intelligence__history-open').click(); return true;");
+  await ctx.waitFor("document.getElementById('void-intelligence').getAttribute('data-view') === 'history'",
+    'header history opens at 360', 4000);
+  await evl("document.querySelector('.void-intelligence__history-back').click(); return true;");
+  await ctx.waitFor("!document.getElementById('void-intelligence').hasAttribute('data-view')",
+    'history closes at 360', 4000);
+  await evl("document.querySelector('.void-intelligence__prompts-open').click(); return true;");
+  await ctx.waitFor("document.getElementById('void-intelligence').getAttribute('data-view') === 'prompts'",
+    'header prompt library opens at 360', 4000);
+  await evl("document.querySelector('.void-intelligence__prompts-back').click(); return true;");
+  await ctx.waitFor("!document.getElementById('void-intelligence').hasAttribute('data-view')",
+    'prompt library closes at 360', 4000);
+  say('J1d every head action stays reachable at 360px', await evl(`
+    return document.querySelector('.void-intelligence__history-open').offsetParent !== null &&
+      document.querySelector('.void-intelligence__prompts-open').offsetParent !== null &&
+      document.querySelector('.void-intelligence__gear').offsetParent !== null;`));
   await openManage();
   say('J1 the gateway becomes a bottom sheet at 360px', await evl(`
     var manage = document.querySelector('.void-intelligence__manage');
