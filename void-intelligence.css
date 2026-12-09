@@ -233,7 +233,6 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 .void-intelligence__history-cancel:focus-visible,
 .void-intelligence__history-confirm-delete:focus-visible,
 .void-intelligence__send:focus-visible,
-.void-intelligence__folder:focus-visible,
 .void-intelligence__copy:focus-visible,
 .void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
 .void-intelligence__clear:disabled,
@@ -604,8 +603,8 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 /* catalogue picks -------------------------------------------------- */
 
 /* Metadata only. A pick is evidence that the recommendation is a real Void track, not a
-   control that starts audio — the pointer stays a reader, and the Golden Folder button in
-   the composer is the one action that changes what is playing. */
+   control that starts audio — the pointer stays a reader, and nothing in this panel
+   changes what is playing. */
 .void-intelligence__picks-box {
   display: flex;
   flex-direction: column;
@@ -698,7 +697,7 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 .void-intelligence__turnstile { display: flex; justify-content: center; }
 /* An author `display` beats the UA's `[hidden] { display: none }`, so the flag the script sets
    needs a rule of its own: once the token is in, the widget has to leave the layout instead of
-   staying above the composer as a finished box. Same pattern as __folder and __footnote. */
+   staying above the composer as a finished box. Same pattern as the footnote. */
 .void-intelligence__turnstile[hidden] { display: none; }
 
 /* composer --------------------------------------------------------- */
@@ -748,26 +747,6 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   letter-spacing: .04em;
   color: rgba(224, 150, 120, .85);
 }
-.void-intelligence__folder {
-  padding: 7px 12px;
-  border: 1px solid rgba(var(--vi-silver), .13);
-  border-radius: 999px;
-  background: rgba(2, 4, 8, .40);
-  color: rgba(var(--vi-silver), .70);
-  font: inherit;
-  font-size: 11px;
-  text-align: start;
-  cursor: pointer;
-  -webkit-appearance: none; appearance: none;
-  -webkit-tap-highlight-color: transparent;
-  transition: color .18s ease, border-color .18s ease, background .18s ease;
-}
-.void-intelligence__folder:hover {
-  color: rgba(250, 252, 255, .95);
-  border-color: rgba(var(--vi-gold), .38);
-  background: linear-gradient(180deg, rgba(var(--vi-gold), .12), rgba(var(--vi-gold), .04));
-}
-.void-intelligence__folder[hidden] { display: none; }
 .void-intelligence__send {
   flex: none;
   min-width: 78px;
@@ -824,7 +803,6 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__history-remove { width: 24px; height: 24px; }
 }
 @media (max-width: 380px) {
-  .void-intelligence__folder { display: none; }
   .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
   .void-intelligence__history-new { padding: 4px 9px; }
@@ -848,7 +826,7 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__history-rename, .void-intelligence__history-remove,
   .void-intelligence__history-cancel, .void-intelligence__history-confirm-delete,
   .void-intelligence__history-delete-all,
-  .void-intelligence__folder, .void-intelligence__send, .void-intelligence__copy { transition: none; }
+  .void-intelligence__send, .void-intelligence__copy { transition: none; }
   .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
   /* The mark itself still changes form (that is information, not decoration), but the halo stops
      breathing and the state colour snaps instead of easing. void-intelligence.js draws a single

@@ -941,8 +941,8 @@
        transcript: the conversation lives in this tab's memory and holds only the last few turns
        when it sends. The
        recommendation list is rendered from ids the server matched against the live Golden
-       Folder catalogue, never from ids invented here, and the folder button activates the
-       existing #void-golden-folder control rather than starting audio. Like the destinations
+       Folder catalogue, never from ids invented here, and this panel opens no window of its
+       own and starts no audio. Like the destinations
        window, this is a direct child of <body> and is named in the two void-music.css
        allowlists and in the player's sweep so Music Mode neither fades it out nor sweeps it
        away. -->
@@ -1004,7 +1004,6 @@
                   placeholder="Describe a mood, a song, a line that is not landing…"></textarea>
         <div class="void-intelligence__actions">
           <span class="void-intelligence__count" aria-hidden="true"></span>
-          <button class="void-intelligence__folder" type="button" aria-haspopup="dialog">Open the Golden Folder</button>
           <button class="void-intelligence__send" type="button">Send</button>
         </div>
       </div>
