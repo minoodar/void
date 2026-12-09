@@ -263,6 +263,8 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 .void-intelligence__prompts-form-save:focus-visible,
 .void-intelligence__send:focus-visible,
 .void-intelligence__copy:focus-visible,
+.void-intelligence__edit:focus-visible,
+.void-intelligence__draft-clear:focus-visible,
 .void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
 .void-intelligence__clear:disabled,
 .void-intelligence__history-open:disabled,
@@ -1043,6 +1045,32 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   transition: color .18s ease, border-color .18s ease;
 }
 .void-intelligence__copy:hover { color: rgba(250, 252, 255, .92); border-color: rgba(var(--vi-gold), .38); }
+/* Edit sits under the newest question only: a quiet outline-less label that gains a hairline
+   on hover, so the log keeps its reading rhythm and a phone can still tap it. */
+.void-intelligence__edit {
+  margin-top: 2px;
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: rgba(var(--vi-silver), .46);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: .04em;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__edit:hover { color: rgba(250, 252, 255, .92); border-color: rgba(var(--vi-gold), .32); }
+/* The marker under a stopped answer; the partial text above it keeps the failed bubble. */
+.void-intelligence__stopped {
+  margin-top: 1px;
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: rgba(224, 150, 120, .78);
+}
 
 /* catalogue picks -------------------------------------------------- */
 
@@ -1214,6 +1242,40 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 .void-intelligence__send:hover { border-color: rgba(var(--vi-gold), .70); background: linear-gradient(180deg, rgba(var(--vi-gold), .34), rgba(var(--vi-gold), .13)); }
 .void-intelligence__send:active { background: rgba(var(--vi-gold), .20); }
 .void-intelligence__send:disabled { opacity: .45; cursor: default; }
+/* Stop takes the Send button's place while an answer travels: same size, same seat, a warmer
+   edge so it reads as an interruption rather than an invitation. */
+.void-intelligence__send[data-action="stop"] {
+  border-color: rgba(224, 150, 120, .52);
+  background: linear-gradient(180deg, rgba(224, 150, 120, .20), rgba(224, 150, 120, .06));
+  color: rgba(255, 234, 226, .96);
+}
+.void-intelligence__send[data-action="stop"]:hover {
+  border-color: rgba(224, 150, 120, .78);
+  background: linear-gradient(180deg, rgba(224, 150, 120, .30), rgba(224, 150, 120, .10));
+}
+.void-intelligence__send[data-action="stop"]:active { background: rgba(224, 150, 120, .18); }
+/* Secondary by design: no border at rest, and it leaves the layout when the draft is empty.
+   An author `display` would beat the UA `[hidden]` rule, so it gets its own override. */
+.void-intelligence__draft-clear {
+  flex: none;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: rgba(var(--vi-silver), .52);
+  font: inherit;
+  font-size: 11.5px;
+  letter-spacing: .02em;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__draft-clear:hover { color: rgba(var(--vi-silver), .86); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__draft-clear:active { background: rgba(var(--vi-silver), .14); }
+.void-intelligence__draft-clear[hidden] { display: none; }
 
 .void-intelligence__footnote {
   flex: none;
@@ -1519,6 +1581,7 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 @media (max-width: 380px) {
   .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
+  .void-intelligence__draft-clear { min-height: 34px; padding: 4px 9px; font-size: 11px; }
   .void-intelligence__history-new { padding: 4px 9px; }
   .void-intelligence__history-title { letter-spacing: .08em; }
   .void-intelligence__prompts-new { padding: 4px 9px; }
@@ -1557,7 +1620,8 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__prompts-edit, .void-intelligence__prompts-remove,
   .void-intelligence__prompts-cancel, .void-intelligence__prompts-confirm-delete,
   .void-intelligence__prompts-form-cancel, .void-intelligence__prompts-form-save,
-  .void-intelligence__send, .void-intelligence__copy { transition: none; }
+  .void-intelligence__send, .void-intelligence__copy,
+  .void-intelligence__edit, .void-intelligence__draft-clear { transition: none; }
   .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
   /* The mark itself still changes form (that is information, not decoration), but the halo stops
      breathing and the state colour snaps instead of easing. void-intelligence.js draws a single

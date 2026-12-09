@@ -488,6 +488,44 @@ async function testUpdateAssistant() {
   eq(interrupted.message.status, 'interrupted', 'interrupted status stored');
 }
 
+async function testReplaceTurnPair() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  const conversation = (await store.createConversation({ title: '' })).conversation;
+  const pair = await store.appendTurnPair(conversation.id, 'old first question');
+  await store.updateAssistant(conversation.id, pair.assistant.id, {
+    text: 'old answer',
+    recommendations: [{ id: 'gf-001' }]
+  });
+
+  const replaced = await store.replaceTurnPair(conversation.id, pair.user.id, pair.assistant.id, '  new first question  ');
+  ok(replaced.ok, 'replace accepts the last pair');
+  eq(replaced.user.content, 'new first question', 'user text rewritten and trimmed');
+  eq(replaced.assistant.status, 'pending', 'assistant returns to pending');
+  eq(replaced.assistant.content, '', 'old answer cleared');
+  eq(replaced.assistant.recommendations, undefined, 'old recommendations cleared');
+
+  const list = await store.getMessages(conversation.id);
+  eq(list.map((m) => m.content), ['new first question', ''], 'stored rows carry the rewrite');
+  eq(list.map((m) => m.seq), [1, 2], 'sequence numbers stay contiguous');
+  eq((await store.listConversations())[0].title, 'new first question', 'derived title follows the edited question');
+
+  await store.renameConversation(conversation.id, 'My title');
+  await store.replaceTurnPair(conversation.id, pair.user.id, pair.assistant.id, 'renamed question');
+  eq((await store.listConversations())[0].title, 'My title', 'a manual title is never overwritten');
+
+  const second = await store.appendTurnPair(conversation.id, 'second question');
+  eq(await store.replaceTurnPair(conversation.id, pair.user.id, pair.assistant.id, 'too late'),
+    { ok: false, error: 'not_last_pair' }, 'only the last pair may be rewritten');
+  ok((await store.replaceTurnPair(conversation.id, second.user.id, second.assistant.id, 'second rewritten')).ok,
+    'the new last pair is editable');
+  eq(await store.replaceTurnPair(conversation.id, second.assistant.id, second.user.id, 'x'),
+    { ok: false, error: 'not_last_pair' }, 'ids must match the user row then the assistant row');
+  eq(await store.replaceTurnPair(conversation.id, second.user.id, second.assistant.id, '   '),
+    { ok: false, error: 'empty_message' }, 'blank edit refused');
+}
+
 async function testRenameAndActive() {
   const win = loadModule();
   const idb = new FakeIndexedDB();
@@ -1084,6 +1122,7 @@ async function main() {
   await testConversationOrdering();
   await testMessageOrderAndPair();
   await testUpdateAssistant();
+  await testReplaceTurnPair();
   await testRenameAndActive();
   await testDeleteIsolation();
   await testDeleteAllOnlyTouchesOwnDatabase();

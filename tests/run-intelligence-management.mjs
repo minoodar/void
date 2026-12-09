@@ -290,10 +290,12 @@ export default async function (ctx) {
       Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) <= 1 &&
       !composer.contains(gear) &&
       !document.querySelector('.void-intelligence__foot');`));
-  say('A2 the composer still holds only the counter and Send', await evl(`
+  say('A2 the composer holds the counter, a hidden Clear, and Send', await evl(`
     var actions = document.querySelector('.void-intelligence__actions');
-    return actions.children.length === 2 &&
+    var clear = actions.querySelector('.void-intelligence__draft-clear');
+    return actions.children.length === 3 &&
       !!actions.querySelector('.void-intelligence__count') &&
+      !!clear && clear.hidden &&
       !!actions.querySelector('.void-intelligence__send');`));
   say('A3 no backup control is visible while the gateway is closed', await evl(`
     var manage = document.querySelector('.void-intelligence__manage');
