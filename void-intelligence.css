@@ -25,8 +25,14 @@
 #void-intelligence {
   --vi-gold: 251, 191, 36;
   --vi-silver: 235, 240, 245;
+  --vi-aqua: 122, 208, 214;
+  --vi-tint: var(--vg-tint, 10, 14, 21);
   --vi-line: var(--vg-line, rgba(255, 255, 255, .14));
   --vi-edge: var(--vg-edge, rgba(255, 255, 255, .16));
+  /* The state the conversation currently puts the assistant in. Restraint lives here: the
+     palette only ever shifts the presence mark and the title rule between silver (resting),
+     turquoise (working) and gold (speaking) — never the whole window. */
+  --vi-presence: var(--vi-silver);
   --vi-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   /* Plain value first, modern function second: an engine that cannot parse min(), max() or
      dvh drops the later declaration and keeps a usable window instead of losing the rule. */
@@ -43,10 +49,13 @@
   pointer-events: auto;
   border: 1px solid var(--vi-line);
   border-radius: 18px;
+  /* Dark glass, the same --vg-tint surface the shared glass theme uses for its text-heavy
+     panels. Denser than the composer, lighter than a solid card: the Living Sky reads through
+     it as a soft blurred field while the near-white text keeps its contrast on the dark base. */
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02) 26%, rgba(255, 255, 255, 0) 55%),
-    linear-gradient(180deg, rgba(9, 12, 18, .965) 0%, rgba(5, 7, 12, .975) 100%);
-  box-shadow: inset 0 1px 0 var(--vi-edge), 0 30px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .18);
+    linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .016) 26%, rgba(255, 255, 255, 0) 56%),
+    linear-gradient(180deg, rgba(var(--vi-tint), .55), rgba(var(--vi-tint), .66));
+  box-shadow: inset 0 1px 0 var(--vi-edge), 0 24px 64px rgba(0, 0, 0, .48), 0 0 0 1px rgba(0, 0, 0, .14);
   color: rgba(250, 252, 255, .96);
   text-shadow: 0 1px 3px rgba(0, 0, 0, .45);
   overflow: hidden;
@@ -54,7 +63,10 @@
 }
 #void-intelligence[dir="rtl"] { font-family: "Vazirmatn", "Segoe UI", Tahoma, Arial, sans-serif; }
 #void-intelligence[open] { display: flex; animation: viIn .24s cubic-bezier(.22, 1, .36, 1); }
-#void-intelligence::backdrop { background: rgba(2, 3, 8, .62); }
+/* A lit panel needs less dimming than an opaque one: the glass itself carries the dark base, so
+   the backdrop only has to seat the window, not hide the galaxy. Kept dark enough that the
+   blurred sky behind never out-shines the near-white text. */
+#void-intelligence::backdrop { background: rgba(2, 3, 8, .54); }
 @keyframes viIn {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -67,13 +79,15 @@
   }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  #void-intelligence { background: linear-gradient(180deg, rgba(9, 12, 18, .985), rgba(5, 7, 12, .99)); }
-  #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
+  /* No blur means nothing to soften the field behind the text, so this engine keeps a denser
+     fill than the glass path — same identity, just opaque where it has to be. */
+  #void-intelligence { background: linear-gradient(180deg, rgba(var(--vi-tint), .93), rgba(var(--vi-tint), .96)); }
+  #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 }
 /* Low FX turns the blur off page-wide, so this window raises its own opacity instead of
    letting the galaxy read through the text. */
-html.void-lowfx #void-intelligence { background: linear-gradient(180deg, rgba(9, 12, 18, .985), rgba(5, 7, 12, .99)); }
-html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
+html.void-lowfx #void-intelligence { background: linear-gradient(180deg, rgba(var(--vi-tint), .93), rgba(var(--vi-tint), .96)); }
+html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 
 .void-intelligence__panel {
   display: flex;
@@ -89,6 +103,54 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
 /* head ------------------------------------------------------------- */
 
 .void-intelligence__head { display: flex; align-items: flex-start; gap: 10px; }
+
+/* presence — the filament state mark --------------------------------
+   A small transparent canvas lives in the head and carries the same Aperture
+   design language as the rest of Void: concentric rings at rest (idle), the owl
+   form while a message is being understood (thinking), the lips form once an
+   answer has arrived (speaking). The canvas is additive light on a clear field, so
+   the Void behind it stays black at the centre — no filled disc, no bright core.
+   Everything reads through flex + a symmetric inset, so RTL needs no separate rule. */
+.void-intelligence__presence {
+  position: relative;
+  flex: none;
+  width: 62px;
+  height: 62px;
+  margin-top: 1px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(var(--vi-presence), .16);
+  transition: box-shadow .55s ease;
+}
+.void-intelligence__presence::before {
+  /* the soft ambient halo behind the mark, tinted by the current state */
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 47%, rgba(var(--vi-presence), .17), transparent 70%);
+  opacity: .92;
+  transition: background .55s ease;
+}
+.void-intelligence__presence-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+/* Idle rests; thinking and speaking breathe a little so the mark reads alive without a
+   high-frequency loop. The motion itself is the canvas; this is only a slow halo. */
+#void-intelligence[data-presence="thinking"] .void-intelligence__presence::before,
+#void-intelligence[data-presence="speaking"] .void-intelligence__presence::before {
+  animation: viPresenceBreath 3.4s ease-in-out infinite;
+}
+@keyframes viPresenceBreath {
+  0%, 100% { opacity: .82; }
+  50%      { opacity: 1; }
+}
+#void-intelligence[data-presence="thinking"] { --vi-presence: var(--vi-aqua); }
+#void-intelligence[data-presence="speaking"] { --vi-presence: var(--vi-gold); }
+
 .void-intelligence__titles { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
 .void-intelligence__title {
   margin: 0;
@@ -104,8 +166,9 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
   height: 12px;
   margin-right: 9px;
   border-radius: 2px;
-  background: linear-gradient(180deg, rgba(var(--vi-gold), .85), rgba(var(--vi-gold), .22));
+  background: linear-gradient(180deg, rgba(var(--vi-presence), .85), rgba(var(--vi-presence), .22));
   vertical-align: -1px;
+  transition: background .55s ease;
 }
 #void-intelligence[dir="rtl"] .void-intelligence__title::before { margin-right: 0; margin-left: 9px; }
 .void-intelligence__hint {
@@ -143,7 +206,6 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
 .void-intelligence__close:focus-visible,
 .void-intelligence__clear:focus-visible,
 .void-intelligence__send:focus-visible,
-.void-intelligence__example:focus-visible,
 .void-intelligence__folder:focus-visible,
 .void-intelligence__copy:focus-visible,
 .void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
@@ -157,32 +219,14 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
   gap: 10px;
   padding: 6px 2px 2px;
 }
+/* An author `display` beats the UA's `[hidden] { display: none }`, so the flag the script sets
+   when the first turn arrives needs its own rule to take effect. */
+.void-intelligence__empty[hidden] { display: none; }
 .void-intelligence__empty-text {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.6;
   color: rgba(var(--vi-silver), .68);
-}
-.void-intelligence__examples { display: flex; flex-wrap: wrap; gap: 7px; }
-.void-intelligence__example {
-  padding: 7px 11px;
-  border: 1px solid rgba(var(--vi-silver), .13);
-  border-radius: 999px;
-  background: rgba(2, 4, 8, .42);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
-  color: rgba(250, 252, 255, .88);
-  font: inherit;
-  font-size: 11.5px;
-  text-align: start;
-  cursor: pointer;
-  -webkit-appearance: none; appearance: none;
-  -webkit-tap-highlight-color: transparent;
-  transition: color .18s ease, border-color .18s ease, background .18s ease;
-}
-.void-intelligence__example:hover {
-  border-color: rgba(var(--vi-gold), .42);
-  background: linear-gradient(180deg, rgba(var(--vi-gold), .13), rgba(var(--vi-gold), .05));
-  color: rgba(255, 255, 255, .97);
 }
 
 /* the log ---------------------------------------------------------- */
@@ -190,7 +234,7 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
 .void-intelligence__log {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 13px;
   flex: 1 1 auto;
   min-height: 0;
   /* The scroller runs the full width of the panel so its bar does not sit inside the text
@@ -230,7 +274,9 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
   padding: 9px 12px;
   border: 1px solid rgba(var(--vi-silver), .10);
   border-radius: 14px;
-  background: rgba(255, 255, 255, .045);
+  /* A dark base under a light hairline: the bubble stays a translucent Void surface, but the
+     text sits on it at a consistent contrast no matter how bright the blurred sky behind is. */
+  background: linear-gradient(180deg, rgba(var(--vi-tint), .34), rgba(var(--vi-tint), .22));
   font-size: 13px;
   line-height: 1.62;
   color: rgba(250, 252, 255, .95);
@@ -242,8 +288,10 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .82); }
   word-break: normal;
 }
 .void-intelligence__turn--user .void-intelligence__text {
-  border-color: rgba(var(--vi-gold), .26);
-  background: linear-gradient(180deg, rgba(var(--vi-gold), .13), rgba(var(--vi-gold), .05));
+  border-color: rgba(var(--vi-gold), .28);
+  background:
+    linear-gradient(180deg, rgba(var(--vi-gold), .17), rgba(var(--vi-gold), .06)),
+    linear-gradient(180deg, rgba(var(--vi-tint), .42), rgba(var(--vi-tint), .30));
 }
 .void-intelligence__turn--failed .void-intelligence__text {
   border-color: rgba(224, 122, 95, .40);
@@ -326,37 +374,42 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 
 /* notice and status ------------------------------------------------ */
 
+/* The error line: one quiet sentence under the conversation, with the retry as a text link.
+   It only exists while the script has a message to carry — `hidden` (plus its own rule below)
+   removes it completely, so a successful exchange never leaves a bordered row behind. */
 .void-intelligence__notice {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: baseline;
   gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid rgba(224, 122, 95, .34);
-  border-radius: 12px;
-  background: rgba(224, 122, 95, .09);
-}
-.void-intelligence__notice-text {
   margin: 0;
+  padding: 0 2px;
+}
+.void-intelligence__notice[hidden] { display: none; }
+.void-intelligence__notice-text {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 11.5px;
   line-height: 1.5;
-  color: rgba(255, 232, 224, .92);
+  color: rgba(255, 214, 200, .80);
 }
 .void-intelligence__notice-retry {
   flex: none;
-  padding: 5px 11px;
-  border: 1px solid rgba(var(--vi-gold), .40);
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(var(--vi-gold), .16), rgba(var(--vi-gold), .06));
-  color: rgba(255, 240, 210, .96);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(var(--vi-gold), .88);
   font: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
   cursor: pointer;
   -webkit-appearance: none; appearance: none;
   -webkit-tap-highlight-color: transparent;
 }
+.void-intelligence__notice-retry:hover { color: rgba(var(--vi-gold), 1); }
+.void-intelligence__notice-retry[hidden] { display: none; }
 .void-intelligence__status {
   /* Announced politely: the script keeps it as the status region's live text. */
   min-height: 15px;
@@ -484,18 +537,21 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
     border-radius: 16px;
   }
   .void-intelligence__panel { padding: 14px 13px 13px; padding-bottom: max(11px, calc(env(safe-area-inset-bottom, 0px) + 9px)); gap: 9px; }
+  .void-intelligence__presence { width: 52px; height: 52px; }
   .void-intelligence__log { padding: 2px 11px 4px; }
   .void-intelligence__turn { max-width: 97%; }
   .void-intelligence__hint { font-size: 10px; }
 }
 @media (max-width: 380px) {
   .void-intelligence__folder { display: none; }
+  .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
 }
 @media (max-height: 600px) {
   #void-intelligence { height: 92vh; height: min(92dvh, 560px); max-height: 560px; }
   .void-intelligence__hint { display: none; }
   .void-intelligence__footnote { display: none; }
+  .void-intelligence__presence { width: 50px; height: 50px; }
 }
 @media (min-width: 900px) and (min-height: 640px) {
   #void-intelligence { width: 600px; width: min(600px, 60vw); }
@@ -503,7 +559,14 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 
 @media (prefers-reduced-motion: reduce) {
   #void-intelligence[open] { animation: none; }
-  .void-intelligence__close, .void-intelligence__clear, .void-intelligence__example,
+  .void-intelligence__close, .void-intelligence__clear,
   .void-intelligence__folder, .void-intelligence__send, .void-intelligence__copy { transition: none; }
   .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
+  /* The mark itself still changes form (that is information, not decoration), but the halo stops
+     breathing and the state colour snaps instead of easing. void-intelligence.js draws a single
+     settled frame per state on these engines rather than running its animation loop. */
+  .void-intelligence__presence, .void-intelligence__presence::before,
+  .void-intelligence__title::before { transition: none; }
+  #void-intelligence[data-presence="thinking"] .void-intelligence__presence::before,
+  #void-intelligence[data-presence="speaking"] .void-intelligence__presence::before { animation: none; }
 }

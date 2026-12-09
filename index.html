@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261208b">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261208f">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -949,6 +949,9 @@
   <dialog id="void-intelligence" aria-labelledby="void-intelligence-title">
     <div class="void-intelligence__panel">
       <div class="void-intelligence__head">
+        <div class="void-intelligence__presence" aria-hidden="true">
+          <canvas class="void-intelligence__presence-canvas"></canvas>
+        </div>
         <div class="void-intelligence__titles">
           <h2 id="void-intelligence-title" class="void-intelligence__title">Void Intelligence</h2>
           <p class="void-intelligence__hint">Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do</p>
@@ -960,11 +963,10 @@
       </div>
       <div class="void-intelligence__empty">
         <p class="void-intelligence__empty-text">Ask about music, or bring a lyric to work on.</p>
-        <div class="void-intelligence__examples"></div>
       </div>
       <div class="void-intelligence__log" role="log" aria-live="polite" aria-relevant="additions"></div>
       <div class="void-intelligence__notice" hidden>
-        <p class="void-intelligence__notice-text"></p>
+        <span class="void-intelligence__notice-text"></span>
         <button class="void-intelligence__notice-retry" type="button">Try again</button>
       </div>
       <div class="void-intelligence__turnstile" hidden></div>
@@ -1900,7 +1902,7 @@
        the model is called only when the visitor presses send. It owns no audio, no queue and
        no player state, and stores nothing: a reload, a tab close or pagehide ends the
        conversation. Retire the feature by deleting these two tags and the dialog. -->
-  <script src="void-intelligence.js?v=20261208d" defer></script>
+  <script src="void-intelligence.js?v=20261208f" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
