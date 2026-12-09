@@ -1231,14 +1231,18 @@
   /* rendering                                                        */
   /* ---------------------------------------------------------------- */
 
-  function renderLog() {
+  function renderLog(forceEnd) {
+    /* A send, or a view whose transcript was just replaced, shows its end. Every other
+       rerender leaves the scroll where the visitor put it, so an answer arriving while
+       older messages are being read does not yank the view away. */
+    var follow = forceEnd === true || atEnd();
     els.log.textContent = '';
     var hasTurns = history.length > 0;
     els.empty.hidden = hasTurns;
     history.slice(-LIMITS.renderMax).forEach(function (turn) {
       els.log.appendChild(renderTurn(turn));
     });
-    scrollToEnd();
+    if (follow) scrollToEnd();
   }
 
   function renderTurn(turn) {
@@ -1323,6 +1327,11 @@
      conversation grows between them. */
   function scrollToEnd() {
     els.log.scrollTop = els.log.scrollHeight;
+  }
+
+  function atEnd() {
+    var el = els.log;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
   }
 
   function copyText(text) {
@@ -1571,7 +1580,7 @@
     return store.getMessages(conversationId).then(function (rows) {
       if (!rows) rows = [];
       history = rows.length ? turnsFromRows(rows) : [];
-      renderLog();
+      renderLog(true);
       syncPresence();
       settleUnfinished(conversationId, rows);
       return rows.length > 0;
@@ -2193,7 +2202,7 @@
   }
 
   /* Insertion is a composer edit, never a send: the text lands at the caret, the view closes,
-     and the visitor's own Send (or Enter) remains the only way anything leaves the page. */
+     and the visitor's own Send remains the only way anything leaves the page. */
   function insertPrompt(item) {
     var el = els.input;
     if (!el) return;
@@ -2667,11 +2676,19 @@
   /* conversation                                                     */
   /* ---------------------------------------------------------------- */
 
+  /* The composer follows the text: it grows to the content, stops at the same ceiling the
+     sheet declares, and scrolls inside itself after that. */
   function grow() {
     var el = els.input;
     el.style.height = 'auto';
     var max = Math.min(168, Math.max(64, Math.floor(global.innerHeight * 0.26)));
     el.style.height = Math.min(max, Math.max(40, el.scrollHeight)) + 'px';
+  }
+
+  /* Dropping the inline height returns the empty field to the compact height it had before
+     the first keystroke, instead of leaving the tall box the sent draft had grown into. */
+  function compactComposer() {
+    els.input.style.height = '';
   }
 
   function count() {
@@ -2718,9 +2735,9 @@
        mark the answer interrupted instead of losing the exchange. */
     savePair(question, reply, body);
     els.input.value = '';
-    grow();
+    compactComposer();
     count();
-    renderLog();
+    renderLog(true);
     setStatus(S('thinking'), 'pending');
     run(reply);
   }
@@ -2812,12 +2829,11 @@
   }
 
   els.send.addEventListener('click', function () { submit(); });
+  /* Enter is a line break, never a send: the textarea keeps its native editing behavior —
+     including Shift+Enter and the Enter that confirms an IME composition — and only the Send
+     button submits. The keyboard's other shortcuts stay out of the typing area. */
   els.input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      submit();
-    }
+    if (e.key === 'Enter') e.stopPropagation();
   });
   els.input.addEventListener('input', function () {
     /* maxlength only guards typed characters; a paste through autofill or an extension can

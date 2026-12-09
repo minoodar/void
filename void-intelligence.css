@@ -1170,6 +1170,8 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   font-size: 13px;
   line-height: 1.6;
   resize: none;
+  /* The text wraps; a long line must never widen the panel or open a sideways scrollbar. */
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-appearance: none; appearance: none;
