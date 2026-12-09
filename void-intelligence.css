@@ -180,7 +180,8 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 .void-intelligence__head-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
 .void-intelligence__close,
-.void-intelligence__clear {
+.void-intelligence__clear,
+.void-intelligence__history-open {
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -201,15 +202,291 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   height: 30px;
   font-size: 15px;
 }
+.void-intelligence__history-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+}
+.void-intelligence__history-open svg,
+.void-intelligence__history-back svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.void-intelligence__history-open svg { width: 16px; height: 16px; }
 .void-intelligence__close:hover,
-.void-intelligence__clear:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__clear:hover,
+.void-intelligence__history-open:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
 .void-intelligence__close:focus-visible,
 .void-intelligence__clear:focus-visible,
+.void-intelligence__history-open:focus-visible,
+.void-intelligence__history-back:focus-visible,
+.void-intelligence__history-new:focus-visible,
+.void-intelligence__history-rename:focus-visible,
+.void-intelligence__history-remove:focus-visible,
+.void-intelligence__history-delete-all:focus-visible,
+.void-intelligence__history-cancel:focus-visible,
+.void-intelligence__history-confirm-delete:focus-visible,
 .void-intelligence__send:focus-visible,
 .void-intelligence__folder:focus-visible,
 .void-intelligence__copy:focus-visible,
 .void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
-.void-intelligence__clear:disabled { opacity: .38; cursor: default; }
+.void-intelligence__clear:disabled,
+.void-intelligence__history-open:disabled { opacity: .38; cursor: default; }
+.void-intelligence__history-open:disabled:hover { background: none; color: rgba(var(--vi-silver), .72); }
+
+/* history view ----------------------------------------------------- */
+
+/* The saved conversations take the place of the conversation itself: same window, same
+   head, same footnote. The list is its own scroller, so the panel never grows a second
+   scrollbar inside the log. */
+.void-intelligence__history {
+  display: none;
+  flex-direction: column;
+  gap: 9px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+#void-intelligence[data-view="history"] .void-intelligence__history { display: flex; }
+#void-intelligence[data-view="history"] .void-intelligence__empty,
+#void-intelligence[data-view="history"] .void-intelligence__log,
+#void-intelligence[data-view="history"] .void-intelligence__composer,
+#void-intelligence[data-view="history"] .void-intelligence__notice,
+#void-intelligence[data-view="history"] .void-intelligence__status,
+#void-intelligence[data-view="history"] .void-intelligence__turnstile { display: none; }
+
+.void-intelligence__history-head { display: flex; align-items: center; gap: 8px; }
+.void-intelligence__history-back {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .72);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__history-back svg { width: 14px; height: 14px; }
+#void-intelligence[dir="rtl"] .void-intelligence__history-back svg { transform: scaleX(-1); }
+.void-intelligence__history-back:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__history-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: rgba(var(--vi-silver), .58);
+}
+.void-intelligence__history-new {
+  flex: none;
+  padding: 5px 11px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 999px;
+  background: none;
+  color: rgba(var(--vi-silver), .74);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__history-new:hover { color: rgba(250, 252, 255, .95); border-color: rgba(var(--vi-gold), .38); }
+
+.void-intelligence__history-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: rgba(var(--vi-gold), .72);
+}
+.void-intelligence__history-note[hidden] { display: none; }
+
+.void-intelligence__history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 1px 2px 3px;
+  list-style: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--vi-silver), .30) rgba(var(--vi-silver), .05);
+}
+.void-intelligence__history-list::-webkit-scrollbar { width: 6px; }
+.void-intelligence__history-list::-webkit-scrollbar-track { border-radius: 999px; background: rgba(var(--vi-silver), .05); }
+.void-intelligence__history-list::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(var(--vi-silver), .28); }
+
+.void-intelligence__history-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 8px 10px;
+  border: 1px solid rgba(var(--vi-silver), .09);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(var(--vi-tint), .32), rgba(var(--vi-tint), .22));
+  transition: border-color .18s ease, background .18s ease;
+}
+.void-intelligence__history-item:hover { border-color: rgba(var(--vi-silver), .20); }
+.void-intelligence__history-item[aria-current="true"] {
+  border-color: rgba(var(--vi-gold), .34);
+  background:
+    linear-gradient(180deg, rgba(var(--vi-gold), .12), rgba(var(--vi-gold), .03)),
+    linear-gradient(180deg, rgba(var(--vi-tint), .32), rgba(var(--vi-tint), .22));
+}
+.void-intelligence__history-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.void-intelligence__history-pick:disabled { cursor: default; }
+.void-intelligence__history-name {
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(250, 252, 255, .94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.void-intelligence__history-item[aria-current="true"] .void-intelligence__history-name { color: rgba(255, 247, 228, .98); }
+.void-intelligence__history-time {
+  font-size: 9.5px;
+  letter-spacing: .03em;
+  color: rgba(var(--vi-silver), .42);
+}
+.void-intelligence__history-tools { display: flex; align-items: center; gap: 2px; flex: none; }
+.void-intelligence__history-rename,
+.void-intelligence__history-remove {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .50);
+  font: 13px/1 var(--vi-font);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__history-rename:hover,
+.void-intelligence__history-remove:hover { color: rgba(250, 252, 255, .92); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__history-remove:hover { color: rgba(255, 205, 192, .95); }
+.void-intelligence__history-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid rgba(var(--vi-gold), .44);
+  border-radius: 9px;
+  background: rgba(2, 4, 8, .58);
+  color: rgba(250, 252, 255, .96);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+
+.void-intelligence__history-empty {
+  margin: 0;
+  padding: 8px 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(var(--vi-silver), .62);
+}
+.void-intelligence__history-empty[hidden] { display: none; }
+
+.void-intelligence__history-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(224, 122, 95, .32);
+  border-radius: 12px;
+  background: rgba(224, 122, 95, .08);
+}
+.void-intelligence__history-confirm[hidden] { display: none; }
+.void-intelligence__history-confirm-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(255, 220, 208, .90);
+}
+.void-intelligence__history-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.void-intelligence__history-cancel,
+.void-intelligence__history-confirm-delete {
+  padding: 4px 11px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.void-intelligence__history-cancel {
+  border: 1px solid rgba(var(--vi-silver), .16);
+  background: none;
+  color: rgba(var(--vi-silver), .74);
+}
+.void-intelligence__history-cancel:hover { color: rgba(250, 252, 255, .95); border-color: rgba(var(--vi-silver), .30); }
+.void-intelligence__history-confirm-delete {
+  border: 1px solid rgba(224, 122, 95, .52);
+  background: rgba(224, 122, 95, .16);
+  color: rgba(255, 228, 218, .97);
+}
+.void-intelligence__history-confirm-delete:hover { background: rgba(224, 122, 95, .26); }
+
+.void-intelligence__history-delete-all {
+  flex: none;
+  align-self: flex-start;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(var(--vi-silver), .50);
+  font: inherit;
+  font-size: 10.5px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease;
+}
+.void-intelligence__history-delete-all:hover { color: rgba(255, 205, 192, .92); }
+.void-intelligence__history-delete-all[hidden] { display: none; }
 
 /* empty state ------------------------------------------------------ */
 
@@ -541,11 +818,17 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__log { padding: 2px 11px 4px; }
   .void-intelligence__turn { max-width: 97%; }
   .void-intelligence__hint { font-size: 10px; }
+  .void-intelligence__history-item { padding: 8px; }
+  .void-intelligence__history-name { font-size: 12px; }
+  .void-intelligence__history-rename,
+  .void-intelligence__history-remove { width: 24px; height: 24px; }
 }
 @media (max-width: 380px) {
   .void-intelligence__folder { display: none; }
   .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
+  .void-intelligence__history-new { padding: 4px 9px; }
+  .void-intelligence__history-title { letter-spacing: .08em; }
 }
 @media (max-height: 600px) {
   #void-intelligence { height: 92vh; height: min(92dvh, 560px); max-height: 560px; }
@@ -560,6 +843,11 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 @media (prefers-reduced-motion: reduce) {
   #void-intelligence[open] { animation: none; }
   .void-intelligence__close, .void-intelligence__clear,
+  .void-intelligence__history-open, .void-intelligence__history-back,
+  .void-intelligence__history-new, .void-intelligence__history-item,
+  .void-intelligence__history-rename, .void-intelligence__history-remove,
+  .void-intelligence__history-cancel, .void-intelligence__history-confirm-delete,
+  .void-intelligence__history-delete-all,
   .void-intelligence__folder, .void-intelligence__send, .void-intelligence__copy { transition: none; }
   .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
   /* The mark itself still changes form (that is information, not decoration), but the halo stops

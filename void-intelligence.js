@@ -6,10 +6,12 @@
    here — a client-supplied system prompt is refused by the API.
 
    Nothing is proactive. This module never opens the panel by itself, never calls the model
-   before the visitor presses send, has no microphone, no speech, no autoplay, no timer
-   running while the panel is closed, and no storage of any kind: the conversation lives in
-   this tab's memory and is gone on reload, close or pagehide. Only the last few turns are
-   sent, and the server keeps no transcript.
+   before the visitor presses send, has no microphone, no speech, no autoplay, and no timer
+   running while the panel is closed. The transcript is saved device-locally through
+   void-intelligence-store.js (IndexedDB, this origin only) and restored on the next visit;
+   nothing is written unless the visitor sends, no identifier leaves the page, and only the
+   last few turns are sent to the server, which keeps no transcript. If IndexedDB is
+   unavailable the panel keeps working in memory for the life of the page.
 
    Recommendations arrive only as ids the server matched against the live Golden Folder
    catalogue. Nothing here invents an id, and a result opens the Golden Folder through its
@@ -59,7 +61,23 @@
       folder: 'Open the Golden Folder',
       folderBusy: 'The Golden Folder is not available right now.',
       picks: 'From the Golden Folder',
-      footnote: 'No microphone. No autoplay. This conversation stays in this tab.',
+      footnote: 'No microphone. No autoplay. This conversation is saved in this browser on this device.',
+      footnoteTab: 'No microphone. No autoplay. This conversation stays in this tab.',
+      interrupted: 'This reply stopped when the page closed. Ask again to continue.',
+      history: 'Conversation history',
+      historyBack: 'Back to the conversation',
+      historyNew: 'New',
+      historyEmpty: 'No conversations here yet. What you ask is saved in this browser.',
+      historyMemory: 'This browser is not keeping saved history right now, so conversations last only while this tab is open.',
+      historyUnavailable: 'Conversation history is unavailable in this page.',
+      historyDeleteAll: 'Delete all conversations',
+      historyDeleteAllConfirm: 'Delete every conversation from this browser? This cannot be undone.',
+      historyDeleteOneConfirm: 'Delete “{title}” from this browser?',
+      historyConfirmDelete: 'Delete',
+      historyCancel: 'Cancel',
+      historyRename: 'Rename',
+      historyRemove: 'Delete',
+      historyUntitled: 'Untitled conversation',
       notConfigured: 'The assistant is not connected yet — its service address still has to be filled in.',
       noTurnstile: 'The human check could not load. Check your connection and try again.',
       /* The retry button beside this sentence reads "Try again", so it asks in different words. */
@@ -97,7 +115,23 @@
       folder: 'باز کردن پوشهٔ طلایی',
       folderBusy: 'پوشهٔ طلایی همین حالا در دسترس نیست.',
       picks: 'از پوشهٔ طلایی',
-      footnote: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو فقط در همین تب می‌ماند.',
+      footnote: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو در همین مرورگر روی همین دستگاه ذخیره می‌شود.',
+      footnoteTab: 'بدون میکروفون. بدون پخش خودکار. این گفت‌وگو فقط در همین تب می‌ماند.',
+      interrupted: 'این پاسخ با بسته‌شدن صفحه نیمه‌کاره ماند. برای ادامه دوباره بپرس.',
+      history: 'تاریخچهٔ گفت‌وگوها',
+      historyBack: 'بازگشت به گفت‌وگو',
+      historyNew: 'تازه',
+      historyEmpty: 'هنوز گفت‌وگویی اینجا نیست. آنچه می‌پرسی در همین مرورگر ذخیره می‌شود.',
+      historyMemory: 'این مرورگر همین حالا تاریخچه‌ای ذخیره نمی‌کند؛ گفت‌وگوها فقط تا باز بودن همین تب می‌مانند.',
+      historyUnavailable: 'تاریخچهٔ گفت‌وگو در این صفحه در دسترس نیست.',
+      historyDeleteAll: 'حذف همهٔ گفت‌وگوها',
+      historyDeleteAllConfirm: 'همهٔ گفت‌وگوها از این مرورگر حذف شوند؟ این کار برگشت‌پذیر نیست.',
+      historyDeleteOneConfirm: '«{title}» از این مرورگر حذف شود؟',
+      historyConfirmDelete: 'حذف',
+      historyCancel: 'انصراف',
+      historyRename: 'تغییر نام',
+      historyRemove: 'حذف',
+      historyUntitled: 'گفت‌وگوی بی‌نام',
       notConfigured: 'دستیار هنوز به سرویسش وصل نشده — نشانی آن باید وارد شود.',
       noTurnstile: 'بررسی انسانی بارگذاری نشد. اتصال را ببین و دوباره تلاش کن.',
       challengeTimeout: 'بررسی انسانی بیش از حد طول کشید. یک بار دیگر امتحان کن.',
@@ -145,7 +179,21 @@
     footnote: dialog.querySelector('.void-intelligence__footnote'),
     presence: dialog.querySelector('.void-intelligence__presence'),
     presenceCanvas: dialog.querySelector('.void-intelligence__presence-canvas'),
-    panel: dialog.querySelector('.void-intelligence__panel')
+    panel: dialog.querySelector('.void-intelligence__panel'),
+    composer: dialog.querySelector('.void-intelligence__composer'),
+    historyOpenBtn: dialog.querySelector('.void-intelligence__history-open'),
+    historySection: dialog.querySelector('.void-intelligence__history'),
+    historyBack: dialog.querySelector('.void-intelligence__history-back'),
+    historyTitle: dialog.querySelector('.void-intelligence__history-title'),
+    historyNew: dialog.querySelector('.void-intelligence__history-new'),
+    historyNote: dialog.querySelector('.void-intelligence__history-note'),
+    historyList: dialog.querySelector('.void-intelligence__history-list'),
+    historyEmpty: dialog.querySelector('.void-intelligence__history-empty'),
+    historyConfirm: dialog.querySelector('.void-intelligence__history-confirm'),
+    historyConfirmText: dialog.querySelector('.void-intelligence__history-confirm-text'),
+    historyConfirmDelete: dialog.querySelector('.void-intelligence__history-confirm-delete'),
+    historyCancel: dialog.querySelector('.void-intelligence__history-cancel'),
+    historyDeleteAll: dialog.querySelector('.void-intelligence__history-delete-all')
   };
   var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'folder', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
   for (var ri = 0; ri < required.length; ri++) {
@@ -177,6 +225,23 @@
   var composing = false;
   var lastPresence = '';
 
+  /* Device-local transcript, optional by design: a missing or refusing store leaves the panel
+     exactly as it was, memory-only, and no call below is allowed to block a request. */
+  var store = global.VoidIntelligenceStore || null;
+  var storeMode = 'unknown';
+  var activeId = '';
+  var conversationCreating = null;
+
+  /* The saved-conversation view lives inside this same window: no second dialog, no
+     toolbar. `editingId` is the one title being renamed and `pendingDelete` the one
+     confirmation the strip below the list is asking for. */
+  var historyOpen = false;
+  var historyBusy = false;
+  var lastList = [];
+  var editingId = '';
+  var cancelRename = null;
+  var pendingDelete = null;
+
   function detectLang() {
     try {
       var declared = (doc.documentElement.getAttribute('lang') || '').toLowerCase();
@@ -192,7 +257,23 @@
   }
 
   function fill(template, value) {
-    return String(template).replace('{n}', value);
+    /* A function replacement keeps a title that happens to contain "$&" or "$1" literal. */
+    return String(template)
+      .replace('{n}', function () { return value; })
+      .replace('{title}', function () { return value; });
+  }
+
+  function noop() {}
+
+  function storeReady() {
+    return !!store && typeof store.appendTurnPair === 'function' && typeof store.updateAssistant === 'function';
+  }
+
+  /* The device sentence is only true once the database actually answered; until then, and in
+     memory mode, the tab-scoped wording stays. */
+  function updateFootnote() {
+    if (!els.footnote) return;
+    els.footnote.textContent = storeMode === 'idb' ? S('footnote') : S('footnoteTab');
   }
 
   function humanise(seconds) {
@@ -458,7 +539,8 @@
     els.closer.setAttribute('aria-label', S('close'));
     els.closer.setAttribute('title', S('close'));
     els.noticeRetry.textContent = S('retry');
-    if (els.footnote) els.footnote.textContent = S('footnote');
+    paintHistoryText();
+    updateFootnote();
     labelSend();
     renderLog();
     applyTrigger();
@@ -492,6 +574,11 @@
   }
 
   function open() {
+    /* A window reopened from a saved-conversation view always lands on the conversation:
+       the native close event runs in a queued task, and a stale reset must not close the
+       history view the visitor has already opened in this new visit. */
+    closeHistoryView(false);
+    closeResetPending = false;
     if (!dialog.open) {
       try { dialog.showModal(); } catch (e) { dialog.setAttribute('open', ''); }
     }
@@ -515,10 +602,14 @@
      and finish with the browser's own focus restore, which would otherwise land on <body>
      because the element it wants back — the composer — is inside the window just closed. */
   var wantFocusBack = false;
+  /* The close event that belongs to this close() and not to an earlier visit: a queued
+     event is discarded if open() has already run again. */
+  var closeResetPending = false;
 
   function close(refocus) {
     if (!dialog.open) return;
     wantFocusBack = refocus !== false;
+    closeResetPending = true;
     try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); wantFocusBack = false; focusSoft(trigger); }
   }
 
@@ -534,6 +625,20 @@
   dialog.addEventListener('close', function () {
     applyTrigger();
     syncPresence();
+    /* A window closed from the history view reopens on the conversation itself. The reset
+       runs only for the close() that queued this event; open() has already reset the view
+       synchronously, so a stale event must not close a view opened since. */
+    if (closeResetPending) {
+      closeResetPending = false;
+      if (historyOpen) {
+        historyOpen = false;
+        dialog.removeAttribute('data-view');
+        editingId = '';
+        pendingDelete = null;
+        if (els.historyConfirm) els.historyConfirm.hidden = true;
+        els.historyOpenBtn.setAttribute('aria-expanded', 'false');
+      }
+    }
     /* A check that never answered must not outlive the window it was waiting inside: the held
        text is handed back to Send, and no notice is raised for a door the visitor closed. */
     if (challenge.state === 'pending') failChallenge('closed', true);
@@ -813,7 +918,14 @@
     var body = doc.createElement('p');
     body.className = 'void-intelligence__text';
     body.setAttribute('dir', 'auto');
-    body.textContent = turn.text || '';
+    /* A restored failure keeps only its stable code, so the sentence is rebuilt here on every
+       render — which also keeps it correct across a language switch. */
+    var text = turn.text || '';
+    if (turn.state === 'failed') {
+      if (turn.interrupted) text = S('interrupted');
+      else if (turn.errorCode) text = describeError(turn.errorCode, turn.errorData || {});
+    }
+    body.textContent = text;
     if (turn.state === 'pending') {
       var dots = doc.createElement('span');
       dots.className = 'void-intelligence__dots';
@@ -1012,6 +1124,415 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* device-local transcript                                          */
+  /* ---------------------------------------------------------------- */
+
+  /* A stored record is created only when a message is about to be sent, and a new
+     conversation leaves every existing record in place. Nothing here is allowed to reject
+     into the caller: a refused write must not stop the model call or the rendering. */
+  function ensureConversation() {
+    if (!storeReady()) return Promise.resolve('');
+    if (activeId) return Promise.resolve(activeId);
+    if (conversationCreating) return conversationCreating;
+    conversationCreating = store.createConversation({}).then(function (res) {
+      conversationCreating = null;
+      if (!res || !res.ok || !res.conversation) return '';
+      activeId = res.conversation.id;
+      return Promise.resolve(store.setActiveConversationId(activeId)).then(
+        function () { return activeId; },
+        function () { return activeId; }
+      );
+    }, function () { conversationCreating = null; return ''; });
+    return conversationCreating;
+  }
+
+  function savePair(question, reply, text) {
+    if (!storeReady()) return;
+    reply.saving = ensureConversation().then(function (conversationId) {
+      if (!conversationId) return null;
+      return store.appendTurnPair(conversationId, text).then(function (res) {
+        if (!res || !res.ok) return null;
+        question.recordId = res.user.id;
+        reply.recordId = res.assistant.id;
+        reply.conversationId = conversationId;
+        return res;
+      });
+    }).catch(function () { return null; });
+  }
+
+  /* Exactly one write per final state: runAgain() reuses the same reply object for an
+     automatic retry, and finish() may only end a turn that is still pending, so a session
+     remint cannot mint a second record or a second update. */
+  function persistReply(reply) {
+    if (!storeReady() || !reply) return;
+    var stamp = reply.state + '|' + (reply.text || '') + '|' + (reply.errorCode || '');
+    if (reply.saved === stamp) return;
+    reply.saved = stamp;
+    var patch;
+    if (reply.state === 'done') {
+      patch = { status: 'done', text: reply.text, recommendations: reply.recommendations || [] };
+    } else {
+      patch = { status: 'failed', errorCode: reply.errorCode || 'unknown' };
+    }
+    /* The pair may still be in flight: the record id only exists once it lands, so the
+       update waits for that write instead of dropping a fast answer. */
+    Promise.resolve(reply.saving).then(function () {
+      if (!reply.recordId) return null;
+      return store.updateAssistant(reply.conversationId, reply.recordId, patch);
+    }).catch(noop);
+  }
+
+  function restoredTurn(row) {
+    var turn = {
+      role: row.role === 'user' ? 'user' : 'assistant',
+      text: row.role === 'user' ? row.content : '',
+      state: 'done',
+      id: (row.role === 'user' ? 'u' : 'a') + (turnId++),
+      recordId: row.id
+    };
+    if (turn.role === 'assistant') {
+      if (row.status === 'failed') {
+        turn.state = 'failed';
+        turn.errorCode = row.errorCode || 'unknown';
+      } else if (row.status === 'interrupted' || row.status === 'pending') {
+        turn.state = 'failed';
+        turn.interrupted = true;
+      } else {
+        turn.text = row.content || '';
+        turn.recommendations = Array.isArray(row.recommendations) ? row.recommendations : [];
+      }
+    }
+    return turn;
+  }
+
+  /* Rows that a reload or a history pick may show: the newest stretch that still starts on
+     the visitor's own line, so a trimmed transcript never opens in the middle of an answer. */
+  function turnsFromRows(rows) {
+    var start = Math.max(0, rows.length - LIMITS.historyKeep);
+    while (start < rows.length && rows[start].role !== 'user') start++;
+    var turns = [];
+    var lastUser = null;
+    for (var i = start; i < rows.length; i++) {
+      var turn = restoredTurn(rows[i]);
+      if (turn.role === 'user') lastUser = turn;
+      else if (lastUser) turn.question = lastUser;
+      turns.push(turn);
+    }
+    return turns;
+  }
+
+  /* A reply that was in flight when the page closed can never arrive: record it as
+     interrupted, never as pending, and never send on its behalf. */
+  function settleUnfinished(conversationId, rows) {
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].role === 'assistant' && rows[i].status === 'pending') {
+        store.updateAssistant(conversationId, rows[i].id, { status: 'interrupted' });
+      }
+    }
+  }
+
+  function loadConversation(conversationId) {
+    return store.getMessages(conversationId).then(function (rows) {
+      if (!rows) rows = [];
+      history = rows.length ? turnsFromRows(rows) : [];
+      renderLog();
+      syncPresence();
+      settleUnfinished(conversationId, rows);
+      return rows.length > 0;
+    });
+  }
+
+  /* Startup only: the panel stays closed, nothing is sent, and no retry is armed for a turn
+     the previous page never finished. */
+  function restore() {
+    if (!storeReady()) return;
+    var opened = typeof store.open === 'function' ? store.open() : Promise.resolve({ ok: true, mode: 'memory' });
+    opened.then(function (result) {
+      storeMode = result && result.mode === 'idb' ? 'idb' : 'memory';
+      updateFootnote();
+      if (historyOpen) loadHistory();
+      if (storeMode !== 'idb') return '';
+      return store.getActiveConversationId();
+    }).then(function (id) {
+      /* A message sent while the database was answering owns the conversation now, so the
+         stored transcript must not be spliced into it. */
+      if (!id || activeId || history.length) return null;
+      activeId = id;
+      return loadConversation(id);
+    }).catch(noop);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* saved conversations                                              */
+  /* ---------------------------------------------------------------- */
+
+  function fmtWhen(stamp) {
+    var ms = Number(stamp) || 0;
+    if (!ms) return '';
+    try {
+      return new Date(ms).toLocaleString(lang === 'fa' ? 'fa' : 'en', {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+      });
+    } catch (e) { return ''; }
+  }
+
+  function closeHistoryView(focus) {
+    if (!historyOpen) return;
+    editingId = '';
+    pendingDelete = null;
+    if (els.historyConfirm) els.historyConfirm.hidden = true;
+    historyOpen = false;
+    dialog.removeAttribute('data-view');
+    if (els.historyOpenBtn) {
+      els.historyOpenBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (focus !== false) focusSoft(els.input);
+  }
+
+  function openHistoryView() {
+    if (!els.historySection) return;
+    historyOpen = true;
+    dialog.setAttribute('data-view', 'history');
+    if (els.historyOpenBtn) els.historyOpenBtn.setAttribute('aria-expanded', 'true');
+    loadHistory();
+    focusSoft(els.historyBack);
+  }
+
+  function loadHistory() {
+    if (!els.historyList || historyBusy) return;
+    historyBusy = true;
+    function settle() { historyBusy = false; }
+    if (!storeReady()) {
+      lastList = [];
+      drawHistory();
+      settle();
+      return;
+    }
+    store.listConversations().then(function (items) {
+      lastList = items || [];
+      drawHistory();
+      settle();
+    }, function () {
+      lastList = [];
+      drawHistory();
+      settle();
+    });
+  }
+
+  function drawHistory() {
+    if (!els.historyList) return;
+    cancelRename = null;
+    els.historyList.textContent = '';
+    var empty = lastList.length === 0;
+    els.historyEmpty.hidden = !empty;
+    els.historyEmpty.textContent = S('historyEmpty');
+    els.historyDeleteAll.hidden = empty || !storeReady();
+    els.historyDeleteAll.disabled = !storeReady();
+    els.historyDeleteAll.textContent = S('historyDeleteAll');
+    var note = '';
+    if (!storeReady()) note = S('historyUnavailable');
+    else if (storeMode !== 'idb') note = S('historyMemory');
+    els.historyNote.textContent = note;
+    els.historyNote.hidden = !note;
+    drawConfirm();
+    lastList.forEach(function (item) { els.historyList.appendChild(renderHistoryItem(item)); });
+    if (editingId) {
+      var field = els.historyList.querySelector('.void-intelligence__history-input');
+      if (field) { focusSoft(field); try { field.select(); } catch (e) {} }
+    }
+  }
+
+  function drawConfirm() {
+    if (!els.historyConfirm) return;
+    if (!pendingDelete || !storeReady()) {
+      els.historyConfirm.hidden = true;
+      return;
+    }
+    els.historyConfirmText.textContent = pendingDelete.type === 'all'
+      ? S('historyDeleteAllConfirm')
+      : fill(S('historyDeleteOneConfirm'), pendingDelete.title || S('historyUntitled'));
+    els.historyConfirm.hidden = false;
+  }
+
+  function renderHistoryItem(item) {
+    var li = doc.createElement('li');
+    li.className = 'void-intelligence__history-item';
+    li.setAttribute('data-id', item.id);
+    if (item.id === activeId) li.setAttribute('aria-current', 'true');
+
+    if (editingId === item.id) {
+      var field = doc.createElement('input');
+      field.type = 'text';
+      field.className = 'void-intelligence__history-input';
+      field.setAttribute('dir', 'auto');
+      field.setAttribute('maxlength', '80');
+      field.setAttribute('aria-label', S('historyRename'));
+      field.value = item.title || '';
+      var doneFlag = false;
+      function closeEdit(save) {
+        if (doneFlag) return;
+        doneFlag = true;
+        var next = field.value;
+        editingId = '';
+        cancelRename = null;
+        if (!save) { drawHistory(); return; }
+        commitRename(item, next);
+      }
+      /* The global Escape handler needs a cancel that marks the field before the list is
+         rebuilt, so the field's blur cannot turn the same Escape into a commit. */
+      cancelRename = function () { closeEdit(false); };
+      field.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); closeEdit(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEdit(false); }
+      });
+      field.addEventListener('blur', function () { closeEdit(true); });
+      li.appendChild(field);
+      return li;
+    }
+
+    var pick = doc.createElement('button');
+    pick.type = 'button';
+    pick.className = 'void-intelligence__history-pick';
+    pick.disabled = busy || !storeReady();
+    pick.addEventListener('click', function () { chooseConversation(item.id); });
+    var name = doc.createElement('span');
+    name.className = 'void-intelligence__history-name';
+    name.setAttribute('dir', 'auto');
+    name.textContent = item.title || S('historyUntitled');
+    var when = doc.createElement('span');
+    when.className = 'void-intelligence__history-time';
+    when.textContent = fmtWhen(item.updatedAt || item.createdAt);
+    pick.appendChild(name);
+    pick.appendChild(when);
+    li.appendChild(pick);
+
+    var tools = doc.createElement('div');
+    tools.className = 'void-intelligence__history-tools';
+    var rename = doc.createElement('button');
+    rename.type = 'button';
+    rename.className = 'void-intelligence__history-rename';
+    rename.setAttribute('title', S('historyRename'));
+    rename.setAttribute('aria-label', S('historyRename') + ': ' + name.textContent);
+    rename.textContent = '\u270E';
+    rename.addEventListener('click', function () {
+      pendingDelete = null;
+      editingId = item.id;
+      drawHistory();
+    });
+    var remove = doc.createElement('button');
+    remove.type = 'button';
+    remove.className = 'void-intelligence__history-remove';
+    remove.setAttribute('title', S('historyRemove'));
+    remove.setAttribute('aria-label', S('historyRemove') + ': ' + name.textContent);
+    remove.textContent = '\u00D7';
+    remove.addEventListener('click', function () {
+      editingId = '';
+      pendingDelete = { type: 'one', id: item.id, title: item.title || '' };
+      drawHistory();
+      focusSoft(els.historyConfirmDelete);
+    });
+    tools.appendChild(rename);
+    tools.appendChild(remove);
+    li.appendChild(tools);
+    return li;
+  }
+
+  function commitRename(item, value) {
+    var title = String(value === undefined || value === null ? '' : value).replace(/^\s+|\s+$/g, '').slice(0, 80);
+    if (!storeReady() || !title || title === (item.title || '')) { drawHistory(); return; }
+    store.renameConversation(item.id, title).then(function (res) {
+      if (res && res.ok) loadHistory();
+      else drawHistory();
+    }, function () { drawHistory(); });
+  }
+
+  function chooseConversation(id) {
+    if (!storeReady() || busy || historyBusy) return;
+    if (id === activeId) { closeHistoryView(); return; }
+    historyBusy = true;
+    store.setActiveConversationId(id).then(function (res) {
+      if (!res || !res.ok) { historyBusy = false; drawHistory(); return; }
+      activeId = id;
+      return loadConversation(id).then(function () {
+        historyBusy = false;
+        closeHistoryView();
+      }, function () {
+        historyBusy = false;
+        closeHistoryView();
+      });
+    }, function () {
+      historyBusy = false;
+      drawHistory();
+    });
+  }
+
+  function runDelete() {
+    if (!pendingDelete || !storeReady()) return;
+    var job = pendingDelete;
+    pendingDelete = null;
+    if (els.historyConfirm) els.historyConfirm.hidden = true;
+    historyBusy = true;
+    function settle() { historyBusy = false; loadHistory(); }
+    function failed() { historyBusy = false; drawHistory(); }
+    if (job.type === 'all') {
+      store.deleteAllConversations().then(function () {
+        activeId = '';
+        history = [];
+        renderLog();
+        syncPresence();
+        settle();
+      }, failed);
+      return;
+    }
+    store.deleteConversation(job.id).then(function () {
+      if (job.id === activeId) {
+        activeId = '';
+        history = [];
+        renderLog();
+        syncPresence();
+      }
+      settle();
+    }, failed);
+  }
+
+  function startNewConversation() {
+    history = [];
+    retryText = '';
+    queuedText = '';
+    composing = false;
+    /* New conversation is not a delete: every stored conversation stays, this page simply
+       stops pointing at one and the next send lazily writes a fresh record. */
+    activeId = '';
+    conversationCreating = null;
+    if (storeReady()) {
+      try { Promise.resolve(store.setActiveConversationId('')).catch(noop); } catch (e) {}
+    }
+    resetChallenge();
+    showNotice('', false);
+    labelSend();
+    renderLog();
+    setStatus(S('cleared'), 'idle');
+    syncPresence();
+    setTimeout(function () { if (els.status.textContent === S('cleared')) setStatus('', ''); }, 1800);
+  }
+
+  function paintHistoryText() {
+    if (!els.historySection) return;
+    els.historyOpenBtn.setAttribute('aria-label', S('history'));
+    els.historyOpenBtn.setAttribute('title', S('history'));
+    els.historyOpenBtn.disabled = !storeReady();
+    els.historyBack.setAttribute('aria-label', S('historyBack'));
+    els.historyBack.setAttribute('title', S('historyBack'));
+    els.historyTitle.textContent = S('history');
+    els.historyNew.textContent = S('historyNew');
+    els.historyNew.setAttribute('title', S('historyNew'));
+    els.historyCancel.textContent = S('historyCancel');
+    els.historyConfirmDelete.textContent = S('historyConfirmDelete');
+    els.historyDeleteAll.textContent = S('historyDeleteAll');
+    if (historyOpen) { editingId = ''; loadHistory(); }
+  }
+
+  /* ---------------------------------------------------------------- */
   /* conversation                                                     */
   /* ---------------------------------------------------------------- */
 
@@ -1062,6 +1583,9 @@
     var reply = { role: 'assistant', text: '', state: 'pending', id: 'a' + (turnId++), recommendations: [], question: question };
     history.push(reply);
     if (history.length > LIMITS.historyKeep) history = history.slice(-LIMITS.historyKeep);
+    /* The pair is written immediately, so a reload mid-answer can recover the question and
+       mark the answer interrupted instead of losing the exchange. */
+    savePair(question, reply, body);
     els.input.value = '';
     grow();
     count();
@@ -1072,19 +1596,20 @@
 
   function run(reply) {
     var plan = payload();
-    if (!plan) { finish(reply, S('unknown'), 'retry'); return; }
+    if (!plan) { finish(reply, S('unknown'), 'retry', 'unknown'); return; }
     var chain = sessionUsable() ? Promise.resolve({ ok: true }) : newSession();
     chain.then(function (gate) {
       if (gate.refused) {
-        if (gate.refused === 'challenge') { finish(reply, S('noTurnstile'), 'challenge'); return; }
-        if (gate.refused === 'network') { finish(reply, S('offline'), 'offline'); return; }
+        if (gate.refused === 'challenge') { finish(reply, S('noTurnstile'), 'challenge', 'challenge_failed'); return; }
+        if (gate.refused === 'network') { finish(reply, S('offline'), 'offline', 'network'); return; }
         if (gate.refused === 'retry') { runAgain(reply, 'policy'); return; }
-        finish(reply, S('unknown'), 'retry');
+        finish(reply, S('unknown'), 'retry', 'unknown');
         return;
       }
       return post('/v1/complete', plan, session.token, LIMITS.requestMs).then(function (res) {
         if (res.network) {
-          finish(reply, res.timeout ? S('timeout') : S('offline'), res.timeout ? 'retry' : 'offline');
+          finish(reply, res.timeout ? S('timeout') : S('offline'), res.timeout ? 'retry' : 'offline',
+            res.timeout ? 'timeout' : 'network');
           return;
         }
         var code = res.data && res.data.error;
@@ -1095,7 +1620,9 @@
         }
         if (res.status === 401) session = { token: '', expiresAt: 0 };
         if (res.status === 429 || res.status >= 400 || !res.data || !res.data.ok) {
-          finish(reply, describeError(code || 'http_' + res.status, res.data), res.status === 429 ? 'wait' : 'retry');
+          var failed = code || ('http_' + res.status);
+          reply.errorData = res.data || {};
+          finish(reply, describeError(failed, res.data), res.status === 429 ? 'wait' : 'retry', failed);
           return;
         }
         reply.text = String(res.data.reply || '');
@@ -1107,7 +1634,7 @@
         finish(reply, '', '');
       });
     }).catch(function () {
-      finish(reply, S('unknown'), 'retry');
+      finish(reply, S('unknown'), 'retry', 'unknown');
     });
   }
 
@@ -1118,15 +1645,18 @@
      allowed once, and a third refusal ends the turn with Try again. */
   function runAgain(reply, cause) {
     var key = cause === 'session' ? 'sessionRetried' : 'policyRetried';
-    if (reply[key]) { finish(reply, S('unknown'), 'retry'); return; }
+    if (reply[key]) { finish(reply, S('unknown'), 'retry', 'unknown'); return; }
     reply[key] = true;
     run(reply);
   }
 
-  function finish(reply, message, kind) {
+  function finish(reply, message, kind, code) {
     if (reply.state === 'pending') {
       reply.state = 'failed';
       reply.text = message;
+      /* Only the stable code is written to the transcript; the sentence stays a render-time
+         concern, so a reload in another language still reads correctly. */
+      reply.errorCode = code || 'unknown';
       /* A refused question leaves the model context with its reply, so pressing Try again asks
          it once instead of twice. The bubble stays in the log because the visitor still needs to
          see what was lost, and the class is kept off so only the reply reads as the failure. */
@@ -1147,6 +1677,7 @@
     renderLog();
     focusSoft(els.input);
     syncPresence();
+    persistReply(reply);
   }
 
   els.send.addEventListener('click', function () { submit(); });
@@ -1168,18 +1699,36 @@
   });
 
   els.clear.addEventListener('click', function () {
-    history = [];
-    retryText = '';
-    queuedText = '';
-    composing = false;
-    resetChallenge();
-    showNotice('', false);
-    labelSend();
-    renderLog();
-    setStatus(S('cleared'), 'idle');
-    syncPresence();
-    setTimeout(function () { if (els.status.textContent === S('cleared')) setStatus('', ''); }, 1800);
+    startNewConversation();
+    editingId = '';
+    pendingDelete = null;
+    if (els.historyConfirm) els.historyConfirm.hidden = true;
+    closeHistoryView(false);
     focusSoft(els.input);
+  });
+
+  els.historyOpenBtn.addEventListener('click', function () {
+    if (!storeReady()) { setStatus(S('historyUnavailable'), 'idle'); return; }
+    if (historyOpen) closeHistoryView();
+    else openHistoryView();
+  });
+  els.historyBack.addEventListener('click', function () { closeHistoryView(); });
+  els.historyNew.addEventListener('click', function () {
+    startNewConversation();
+    closeHistoryView();
+  });
+  els.historyCancel.addEventListener('click', function () {
+    pendingDelete = null;
+    drawConfirm();
+    focusSoft(els.historyList);
+  });
+  els.historyConfirmDelete.addEventListener('click', runDelete);
+  els.historyDeleteAll.addEventListener('click', function () {
+    if (!lastList.length || !storeReady()) return;
+    editingId = '';
+    pendingDelete = { type: 'all' };
+    drawHistory();
+    focusSoft(els.historyConfirmDelete);
   });
 
   /* The page's own Golden Folder API is the target, not the rail button: the rail is
@@ -1210,15 +1759,30 @@
     if (!dialog.open || covered()) return;
     if (e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      /* A rename is cancelled before the view: the field is marked done first, so its
+         blur cannot turn the same Escape into a save. */
+      if (historyOpen && editingId) {
+        if (cancelRename) cancelRename();
+        else { editingId = ''; drawHistory(); }
+        focusSoft(els.historyList);
+        return;
+      }
+      if (historyOpen) { closeHistoryView(); return; }
+      close();
+      return;
+    }
     var typing = doc.activeElement === els.input || doc.activeElement === els.counter;
     /* Nothing typed here may reach the transport keys behind the panel, and a remote
        sends Space as often as Enter. */
     if (!typing && (PLAYER_KEYS[e.key] || e.key === ' ' || e.key === 'Spacebar')) e.stopPropagation();
   }, true);
 
-  /* A closed panel holds nothing: no transcript survives the tab, and a hidden surface
-     never keeps a request running. */
+  /* The page is going away: the in-memory copy is dropped and the saved transcript remains
+     device-local for the next visit. Nothing is written on the way out — a reply still in
+     flight stays pending on disk and is shown as interrupted next time. */
   global.addEventListener('pagehide', function () {
     history = [];
     session = { token: '', expiresAt: 0 };
@@ -1243,6 +1807,7 @@
   });
 
   paintStatic();
+  restore();
 
   global.VoidIntelligence = {
     open: open,
