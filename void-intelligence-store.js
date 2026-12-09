@@ -12,8 +12,8 @@
  *   preferences    keyPath key (only activeConversationId)
  *   prompts        keyPath id, index updatedAt
  *
- * The prompts record model is intentionally small so a future, explicitly
- * approved manual import/export can read and write it without a redesign:
+ * The prompts record model is intentionally small so a manual JSON backup can
+ * read and write it without a redesign:
  *   { id, title, text, category, favorite, createdAt, updatedAt }
  * `category` is a short lowercase identifier ('music', 'writing', …) chosen by
  * the panel; `favorite` is a boolean. Version 1 databases are upgraded in
@@ -268,6 +268,21 @@
         delete memory.prompts[id];
         return Promise.resolve();
       },
+      listAllMessages: function () {
+        return Promise.resolve(records(memory.messages));
+      },
+      clearConversations: function () {
+        memory.conversations = {};
+        return Promise.resolve();
+      },
+      clearMessages: function () {
+        memory.messages = {};
+        return Promise.resolve();
+      },
+      clearPrompts: function () {
+        memory.prompts = {};
+        return Promise.resolve();
+      },
       getActive: function () {
         return Promise.resolve(memory.active || '');
       },
@@ -333,6 +348,16 @@
       },
       deletePrompt: function (id) {
         return requestPromise(storeOf(STORE_PROMPTS).delete(id)).then(noop);
+      },
+      listAllMessages: function () { return requestPromise(storeOf(STORE_MESSAGES).getAll()); },
+      clearConversations: function () {
+        return requestPromise(storeOf(STORE_CONVERSATIONS).clear()).then(noop);
+      },
+      clearMessages: function () {
+        return requestPromise(storeOf(STORE_MESSAGES).clear()).then(noop);
+      },
+      clearPrompts: function () {
+        return requestPromise(storeOf(STORE_PROMPTS).clear()).then(noop);
       },
       getActive: function () {
         return requestPromise(storeOf(STORE_PREFERENCES).get(ACTIVE_KEY)).then(function (record) {
@@ -866,6 +891,378 @@
       });
     }
 
+    /* ---------------- backup: export, inspect, import ----------------
+       A backup is a plain JSON document of the records this store already
+       owns. There is no envelope secret, no identity and no network step: the
+       panel serialises what export returns and validates a file through
+       inspect before it offers to restore it. Import validates the whole file
+       before the first write inside one transaction, so a refused file leaves
+       every existing byte where it was.
+
+       Merge is id-based and never overwrites: a prompt with an id already in
+       this browser is skipped, and a conversation with an id already here is
+       skipped together with its messages. Replace clears only the chosen
+       dataset: a conversation backup never touches the prompt library and a
+       prompt backup never touches conversations or the active pointer. */
+
+    var PROMPT_KEYS = {
+      id: 1, title: 1, text: 1, category: 1, favorite: 1, createdAt: 1, updatedAt: 1
+    };
+    var CONVERSATION_KEYS = { id: 1, title: 1, createdAt: 1, updatedAt: 1 };
+    var MESSAGE_KEYS = {
+      id: 1, conversationId: 1, role: 1, content: 1, createdAt: 1, seq: 1, status: 1,
+      recommendations: 1, errorCode: 1
+    };
+    var RECOMMENDATION_KEYS = { id: 1, title: 1, artist: 1 };
+
+    function invalidBackup() { return { ok: false, error: 'invalid_backup' }; }
+
+    function isPlainObject(value) {
+      return !!value && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function onlyKeys(record, allowed) {
+      var key;
+      for (key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key) && !allowed[key]) return false;
+      }
+      return true;
+    }
+
+    function hasKeys(record, names) {
+      var i;
+      for (i = 0; i < names.length; i++) {
+        if (!Object.prototype.hasOwnProperty.call(record, names[i])) return false;
+      }
+      return true;
+    }
+
+    var PROMPT_REQUIRED = ['id', 'title', 'text', 'category', 'favorite', 'createdAt', 'updatedAt'];
+    var CONVERSATION_REQUIRED = ['id', 'title', 'createdAt', 'updatedAt'];
+    var MESSAGE_REQUIRED = ['id', 'conversationId', 'role', 'content', 'createdAt', 'seq', 'status'];
+
+    function isStamp(value) {
+      return typeof value === 'number' && isFinite(value) && value >= 0 && Math.floor(value) === value;
+    }
+
+    function isRecordId(value) {
+      return typeof value === 'string' && value.length > 0 && value.length <= 96 &&
+        asText(value, 96) === value;
+    }
+
+    function cleanConversationRecord(raw) {
+      return {
+        id: String(raw.id || ''),
+        title: asText(raw.title, MAX_TITLE_CHARS),
+        createdAt: asUint(raw.createdAt),
+        updatedAt: asUint(raw.updatedAt)
+      };
+    }
+
+    function cleanMessageRecord(raw) {
+      var message = {
+        id: String(raw.id || ''),
+        conversationId: String(raw.conversationId || ''),
+        role: raw.role === ROLE_USER ? ROLE_USER : ROLE_ASSISTANT,
+        content: typeof raw.content === 'string' ? raw.content : '',
+        createdAt: asUint(raw.createdAt),
+        seq: asUint(raw.seq),
+        status: isStatus(raw.status) ? raw.status : STATUS_INTERRUPTED
+      };
+      if (message.role === ROLE_ASSISTANT && Array.isArray(raw.recommendations)) {
+        var recommendations = cleanRecommendations(raw.recommendations);
+        if (recommendations.length) message.recommendations = recommendations;
+      }
+      if (message.role === ROLE_ASSISTANT) {
+        var code = cleanErrorCode(raw.errorCode);
+        if (code) message.errorCode = code;
+      }
+      return message;
+    }
+
+    function byConversationOrder(a, b) {
+      if (a.conversationId !== b.conversationId) {
+        return a.conversationId < b.conversationId ? -1 : 1;
+      }
+      if (a.seq !== b.seq) return a.seq - b.seq;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? -1 : 1;
+    }
+
+    function validatePromptsBackup(payload) {
+      if (!isPlainObject(payload) || !Array.isArray(payload.prompts)) return invalidBackup();
+      if (payload.prompts.length > MAX_PROMPTS) return { ok: false, error: 'prompt_limit' };
+      var seen = {};
+      var prompts = [];
+      var i;
+      for (i = 0; i < payload.prompts.length; i++) {
+        var raw = payload.prompts[i];
+        if (!isPlainObject(raw) || !onlyKeys(raw, PROMPT_KEYS) ||
+            !hasKeys(raw, PROMPT_REQUIRED)) return invalidBackup();
+        if (!isRecordId(raw.id) || seen[raw.id]) return invalidBackup();
+        if (typeof raw.title !== 'string' || raw.title.length > MAX_PROMPT_TITLE_CHARS) return invalidBackup();
+        if (typeof raw.text !== 'string' || raw.text.length > MAX_PROMPT_TEXT_CHARS) return invalidBackup();
+        var title = asText(raw.title, MAX_PROMPT_TITLE_CHARS);
+        var text = asText(raw.text, 0);
+        if (!title || !text) return invalidBackup();
+        if (typeof raw.category !== 'string' || !/^[a-z0-9_-]+$/.test(raw.category) ||
+            raw.category.length > MAX_CATEGORY_CHARS) return invalidBackup();
+        if (typeof raw.favorite !== 'boolean') return invalidBackup();
+        if (!isStamp(raw.createdAt) || !isStamp(raw.updatedAt)) return invalidBackup();
+        seen[raw.id] = true;
+        prompts.push({
+          id: raw.id,
+          title: title,
+          text: text,
+          category: raw.category,
+          favorite: raw.favorite,
+          createdAt: raw.createdAt,
+          updatedAt: raw.updatedAt
+        });
+      }
+      return { ok: true, prompts: prompts };
+    }
+
+    function validateHistoryBackup(payload) {
+      if (!isPlainObject(payload) || !Array.isArray(payload.conversations) ||
+          !Array.isArray(payload.messages)) return invalidBackup();
+      if (payload.conversations.length > MAX_CONVERSATIONS) {
+        return { ok: false, error: 'history_limit' };
+      }
+      var conversationIds = {};
+      var conversations = [];
+      var i;
+      for (i = 0; i < payload.conversations.length; i++) {
+        var rawConversation = payload.conversations[i];
+        if (!isPlainObject(rawConversation) || !onlyKeys(rawConversation, CONVERSATION_KEYS) ||
+            !hasKeys(rawConversation, CONVERSATION_REQUIRED)) return invalidBackup();
+        if (!isRecordId(rawConversation.id) || conversationIds[rawConversation.id]) return invalidBackup();
+        if (typeof rawConversation.title !== 'string' ||
+            rawConversation.title.length > MAX_TITLE_CHARS) return invalidBackup();
+        if (!isStamp(rawConversation.createdAt) || !isStamp(rawConversation.updatedAt)) {
+          return invalidBackup();
+        }
+        conversationIds[rawConversation.id] = true;
+        conversations.push(cleanConversationRecord(rawConversation));
+      }
+
+      var messageIds = {};
+      var perConversation = {};
+      var messages = [];
+      for (i = 0; i < payload.messages.length; i++) {
+        var rawMessage = payload.messages[i];
+        if (!isPlainObject(rawMessage) || !onlyKeys(rawMessage, MESSAGE_KEYS) ||
+            !hasKeys(rawMessage, MESSAGE_REQUIRED)) return invalidBackup();
+        if (!isRecordId(rawMessage.id) || messageIds[rawMessage.id]) return invalidBackup();
+        if (!isRecordId(rawMessage.conversationId) ||
+            !conversationIds[rawMessage.conversationId]) return invalidBackup();
+        if (rawMessage.role !== ROLE_USER && rawMessage.role !== ROLE_ASSISTANT) return invalidBackup();
+        if (!isStatus(rawMessage.status)) return invalidBackup();
+        if (typeof rawMessage.content !== 'string') return invalidBackup();
+        if (rawMessage.content.length > MAX_MESSAGE_CHARS) return invalidBackup();
+        var content = asText(rawMessage.content, 0);
+        if (rawMessage.role === ROLE_USER && !content) return invalidBackup();
+        if (!isStamp(rawMessage.createdAt) || !isStamp(rawMessage.seq) || rawMessage.seq < 1) {
+          return invalidBackup();
+        }
+
+        var recommendations;
+        if (rawMessage.recommendations !== undefined) {
+          if (rawMessage.role !== ROLE_ASSISTANT ||
+              !Array.isArray(rawMessage.recommendations) ||
+              rawMessage.recommendations.length > MAX_RECOMMENDATIONS) return invalidBackup();
+          recommendations = [];
+          var r;
+          for (r = 0; r < rawMessage.recommendations.length; r++) {
+            var rec = rawMessage.recommendations[r];
+            if (!isPlainObject(rec) || !onlyKeys(rec, RECOMMENDATION_KEYS)) return invalidBackup();
+            if (typeof rec.id !== 'string' || !rec.id || rec.id.length > 64) return invalidBackup();
+            if (typeof rec.title !== 'string' || rec.title.length > 120) return invalidBackup();
+            if (typeof rec.artist !== 'string' || rec.artist.length > 120) return invalidBackup();
+            recommendations.push({
+              id: asText(rec.id, 64),
+              title: asText(rec.title, 120),
+              artist: asText(rec.artist, 120)
+            });
+          }
+        }
+        if (rawMessage.errorCode !== undefined &&
+            (rawMessage.role !== ROLE_ASSISTANT ||
+             typeof rawMessage.errorCode !== 'string' ||
+             !/^[a-z0-9_]+$/.test(rawMessage.errorCode) ||
+             rawMessage.errorCode.length > 40)) return invalidBackup();
+
+        messageIds[rawMessage.id] = true;
+        perConversation[rawMessage.conversationId] =
+          (perConversation[rawMessage.conversationId] || 0) + 1;
+        if (perConversation[rawMessage.conversationId] > MAX_MESSAGES) {
+          return { ok: false, error: 'history_limit' };
+        }
+        var message = {
+          id: rawMessage.id,
+          conversationId: rawMessage.conversationId,
+          role: rawMessage.role,
+          content: content,
+          createdAt: rawMessage.createdAt,
+          seq: rawMessage.seq,
+          status: rawMessage.status
+        };
+        if (recommendations && recommendations.length) message.recommendations = recommendations;
+        if (rawMessage.errorCode !== undefined) message.errorCode = rawMessage.errorCode;
+        messages.push(message);
+      }
+      return { ok: true, conversations: conversations, messages: messages };
+    }
+
+    function exportHistory() {
+      return read([STORE_CONVERSATIONS, STORE_MESSAGES], function (tx) {
+        return tx.listConversations().then(function (records) {
+          return tx.listAllMessages().then(function (allMessages) {
+            var conversations = records.map(cleanConversationRecord).sort(byUpdatedDesc);
+            var messages = allMessages.map(cleanMessageRecord).sort(byConversationOrder);
+            return { ok: true, conversations: conversations, messages: messages };
+          });
+        });
+      }, { ok: false, error: 'storage_failed' });
+    }
+
+    function exportPrompts() {
+      return read([STORE_PROMPTS], function (tx) {
+        return tx.listPrompts().then(function (records) {
+          var prompts = records.map(function (record) {
+            normalizePrompt(record);
+            return {
+              id: record.id,
+              title: record.title,
+              text: record.text,
+              category: record.category,
+              favorite: record.favorite,
+              createdAt: record.createdAt,
+              updatedAt: record.updatedAt
+            };
+          }).sort(byUpdatedDesc);
+          return { ok: true, prompts: prompts };
+        });
+      }, { ok: false, error: 'storage_failed' });
+    }
+
+    function inspectHistory(payload) {
+      var checked = validateHistoryBackup(payload);
+      if (!checked.ok) return Promise.resolve(checked);
+      return Promise.resolve({
+        ok: true,
+        conversations: checked.conversations.length,
+        messages: checked.messages.length
+      });
+    }
+
+    function inspectPrompts(payload) {
+      var checked = validatePromptsBackup(payload);
+      if (!checked.ok) return Promise.resolve(checked);
+      return Promise.resolve({ ok: true, prompts: checked.prompts.length });
+    }
+
+    function importPrompts(payload, mode) {
+      var checked = validatePromptsBackup(payload);
+      if (!checked.ok) return Promise.resolve(checked);
+      var replace = mode === 'replace';
+
+      return write([STORE_PROMPTS], function (tx) {
+        return tx.listPrompts().then(function (existing) {
+          var existingIds = {};
+          var i;
+          for (i = 0; i < existing.length; i++) existingIds[String(existing[i].id)] = true;
+          var additions = [];
+          var skipped = 0;
+          for (i = 0; i < checked.prompts.length; i++) {
+            if (!replace && existingIds[checked.prompts[i].id]) {
+              skipped++;
+              continue;
+            }
+            additions.push(checked.prompts[i]);
+          }
+          var total = (replace ? 0 : existing.length) + additions.length;
+          if (total > MAX_PROMPTS) return { ok: false, error: 'prompt_limit' };
+
+          var chain = replace ? tx.clearPrompts() : Promise.resolve();
+          additions.forEach(function (prompt) {
+            chain = chain.then(function () { return tx.putPrompt(prompt); });
+          });
+          return chain.then(function () {
+            return {
+              ok: true,
+              mode: replace ? 'replace' : 'merge',
+              added: additions.length,
+              skipped: skipped,
+              total: total
+            };
+          });
+        });
+      });
+    }
+
+    function importHistory(payload, mode) {
+      var checked = validateHistoryBackup(payload);
+      if (!checked.ok) return Promise.resolve(checked);
+      var replace = mode === 'replace';
+
+      return write([STORE_CONVERSATIONS, STORE_MESSAGES, STORE_PREFERENCES], function (tx) {
+        return tx.listConversations().then(function (existingConversations) {
+          var existingIds = {};
+          var i;
+          for (i = 0; i < existingConversations.length; i++) {
+            existingIds[String(existingConversations[i].id)] = true;
+          }
+          var conversations = [];
+          var skippedConversations = 0;
+          for (i = 0; i < checked.conversations.length; i++) {
+            if (!replace && existingIds[checked.conversations[i].id]) {
+              skippedConversations++;
+              continue;
+            }
+            conversations.push(checked.conversations[i]);
+          }
+          var totalConversations = (replace ? 0 : existingConversations.length) + conversations.length;
+          if (totalConversations > MAX_CONVERSATIONS) {
+            return { ok: false, error: 'history_limit' };
+          }
+
+          var importedIds = {};
+          conversations.forEach(function (conversation) { importedIds[conversation.id] = true; });
+          var messages = checked.messages.filter(function (message) {
+            return importedIds[message.conversationId] === true;
+          });
+          var skippedMessages = checked.messages.length - messages.length;
+
+          var chain = Promise.resolve();
+          if (replace) {
+            chain = chain
+              .then(function () { return tx.clearMessages(); })
+              .then(function () { return tx.clearConversations(); })
+              .then(function () { return tx.clearActive(); });
+          }
+          conversations.forEach(function (conversation) {
+            chain = chain.then(function () { return tx.putConversation(conversation); });
+          });
+          messages.forEach(function (message) {
+            chain = chain.then(function () { return tx.putMessage(message); });
+          });
+          return chain.then(function () {
+            return {
+              ok: true,
+              mode: replace ? 'replace' : 'merge',
+              conversationsAdded: conversations.length,
+              conversationsSkipped: skippedConversations,
+              messagesAdded: messages.length,
+              messagesSkipped: skippedMessages,
+              totalConversations: totalConversations
+            };
+          });
+        });
+      });
+    }
+
     return {
       open: function () { return open().then(function (value) { return { ok: true, mode: value }; }); },
       mode: function () { return mode; },
@@ -884,6 +1281,12 @@
       createPrompt: createPrompt,
       updatePrompt: updatePrompt,
       deletePrompt: deletePrompt,
+      exportHistory: exportHistory,
+      inspectHistory: inspectHistory,
+      importHistory: importHistory,
+      exportPrompts: exportPrompts,
+      inspectPrompts: inspectPrompts,
+      importPrompts: importPrompts,
       limits: function () {
         return { conversations: MAX_CONVERSATIONS, messages: MAX_MESSAGES, prompts: MAX_PROMPTS };
       }

@@ -111,6 +111,51 @@
       promptTrimmed: 'That prompt is longer than one message allows, so it was shortened to fit.',
       promptAll: 'All',
       promptFavorites: 'Favorites',
+      manage: 'Settings & data',
+      manageOpen: 'Settings and data',
+      manageClose: 'Close settings',
+      manageHistoryNote: 'Open the saved conversations in this window.',
+      manageHistoryOpen: 'Open conversation history',
+      managePromptsNote: 'Open the prompts saved in this browser.',
+      managePromptsOpen: 'Open prompt library',
+      manageBackup: 'Backup & restore',
+      manageBackupNote: 'Files stay in this browser. Nothing is uploaded.',
+      manageExportHistory: 'Export conversation history',
+      manageImportHistory: 'Import conversation history',
+      manageExportPrompts: 'Export prompt library',
+      manageImportPrompts: 'Import prompt library',
+      backupMemory: 'This browser is not keeping data right now, so a backup lasts only while this tab is open.',
+      backupPreviewHistory: 'History backup · {n} conversations · {m} messages.',
+      backupPreviewPrompts: 'Prompt library backup · {n} prompts.',
+      backupPreviewHistoryEmpty: 'History backup · no conversations.',
+      backupPreviewPromptsEmpty: 'Prompt library backup · no prompts.',
+      backupModeLabel: 'Restore mode',
+      backupMerge: 'Merge',
+      backupReplace: 'Replace',
+      backupMergeHistory: 'Merge keeps the conversations already here and adds the ones in the file that are not here yet.',
+      backupReplaceHistory: 'Replace removes every conversation here and writes the file instead.',
+      backupMergePrompts: 'Merge keeps the prompts already here and adds the ones in the file that are not here yet.',
+      backupReplacePrompts: 'Replace removes every prompt here and writes the file instead.',
+      backupRestore: 'Restore',
+      backupCancel: 'Cancel',
+      backupConfirmHistory: 'Replace every conversation in this browser with the file? This cannot be undone.',
+      backupConfirmPrompts: 'Replace every prompt in this browser with the file? This cannot be undone.',
+      backupConfirmReplace: 'Replace',
+      backupExportHistoryDone: 'Exported {n} conversations and {m} messages.',
+      backupExportPromptsDone: 'Exported {n} prompts.',
+      backupImportHistoryDone: 'Added {n} conversations and {m} messages.',
+      backupImportPromptsDone: 'Added {n} prompts.',
+      backupReplaceHistoryDone: 'Restored {n} conversations and {m} messages.',
+      backupReplacePromptsDone: 'Restored {n} prompts.',
+      backupSkipped: '{n} already in this browser were kept as they are.',
+      backupInvalid: 'That file is not a Void backup this version can read.',
+      backupVersion: 'That backup was made by a newer version of Void.',
+      backupTooLarge: 'That file is larger than 5 MB and was not opened.',
+      backupReadFailed: 'That file could not be read.',
+      backupLimit: 'That backup would exceed the local limits, so nothing was changed.',
+      backupStorageFailed: 'Nothing was changed because this browser refused the write.',
+      backupUnavailable: 'Backup is unavailable in this page.',
+      backupReading: 'Reading the file…',
       catImage: 'Image',
       catWriting: 'Writing',
       catAi: 'AI',
@@ -210,6 +255,51 @@
       promptTrimmed: 'این پرامپت از اندازهٔ یک پیام بلندتر است و برای جا شدن کوتاه شد.',
       promptAll: 'همه',
       promptFavorites: 'ستاره‌دار',
+      manage: 'تنظیمات و داده‌ها',
+      manageOpen: 'تنظیمات و داده‌ها',
+      manageClose: 'بستن تنظیمات',
+      manageHistoryNote: 'گفت‌وگوهای ذخیره‌شده را در همین پنجره باز کن.',
+      manageHistoryOpen: 'باز کردن تاریخچهٔ گفت‌وگوها',
+      managePromptsNote: 'پرامپت‌های ذخیره‌شده در این مرورگر را باز کن.',
+      managePromptsOpen: 'باز کردن کتابخانهٔ پرامپت',
+      manageBackup: 'پشتیبان‌گیری و بازگردانی',
+      manageBackupNote: 'فایل‌ها در همین مرورگر می‌مانند. چیزی بارگذاری نمی‌شود.',
+      manageExportHistory: 'برون‌بری تاریخچهٔ گفت‌وگوها',
+      manageImportHistory: 'درون‌ریزی تاریخچهٔ گفت‌وگوها',
+      manageExportPrompts: 'برون‌بری کتابخانهٔ پرامپت',
+      manageImportPrompts: 'درون‌ریزی کتابخانهٔ پرامپت',
+      backupMemory: 'این مرورگر همین حالا داده‌ای نگه نمی‌دارد؛ پشتیبان فقط تا باز بودن همین تب می‌ماند.',
+      backupPreviewHistory: 'پشتیبان تاریخچه · {n} گفت‌وگو · {m} پیام.',
+      backupPreviewPrompts: 'پشتیبان کتابخانهٔ پرامپت · {n} پرامپت.',
+      backupPreviewHistoryEmpty: 'پشتیبان تاریخچه · بدون گفت‌وگو.',
+      backupPreviewPromptsEmpty: 'پشتیبان کتابخانهٔ پرامپت · بدون پرامپت.',
+      backupModeLabel: 'حالت بازگردانی',
+      backupMerge: 'ادغام',
+      backupReplace: 'جایگزینی',
+      backupMergeHistory: 'ادغام گفت‌وگوهای این‌جا را نگه می‌دارد و گفت‌وگوهای تازهٔ فایل را کنارشان می‌گذارد.',
+      backupReplaceHistory: 'جایگزینی همهٔ گفت‌وگوهای این‌جا را برمی‌دارد و فایل را به‌جایشان می‌نشاند.',
+      backupMergePrompts: 'ادغام پرامپت‌های این‌جا را نگه می‌دارد و پرامپت‌های تازهٔ فایل را کنارشان می‌گذارد.',
+      backupReplacePrompts: 'جایگزینی همهٔ پرامپت‌های این‌جا را برمی‌دارد و فایل را به‌جایشان می‌نشاند.',
+      backupRestore: 'بازگردانی',
+      backupCancel: 'انصراف',
+      backupConfirmHistory: 'همهٔ گفت‌وگوهای این مرورگر با فایل جایگزین شوند؟ این کار برگشت‌پذیر نیست.',
+      backupConfirmPrompts: 'همهٔ پرامپت‌های این مرورگر با فایل جایگزین شوند؟ این کار برگشت‌پذیر نیست.',
+      backupConfirmReplace: 'جایگزینی',
+      backupExportHistoryDone: '‏{n} گفت‌وگو و {m} پیام برون‌بری شد.',
+      backupExportPromptsDone: '‏{n} پرامپت برون‌بری شد.',
+      backupImportHistoryDone: '‏{n} گفت‌وگو و {m} پیام افزوده شد.',
+      backupImportPromptsDone: '‏{n} پرامپت افزوده شد.',
+      backupReplaceHistoryDone: '‏{n} گفت‌وگو و {m} پیام بازگردانده شد.',
+      backupReplacePromptsDone: '‏{n} پرامپت بازگردانده شد.',
+      backupSkipped: '‏{n} مورد که از قبل این‌جا بود دست‌نخورده ماند.',
+      backupInvalid: 'این فایل پشتیبانی از Void نیست که این نسخه بخواند.',
+      backupVersion: 'این پشتیبان با نسخهٔ تازه‌تری از Void ساخته شده است.',
+      backupTooLarge: 'این فایل بزرگ‌تر از ۵ مگابایت است و باز نشد.',
+      backupReadFailed: 'این فایل خوانده نشد.',
+      backupLimit: 'این پشتیبان از سقف‌های محلی می‌گذرد؛ چیزی تغییر نکرد.',
+      backupStorageFailed: 'چیزی تغییر نکرد چون مرورگر نوشتن را نپذیرفت.',
+      backupUnavailable: 'پشتیبان‌گیری در این صفحه در دسترس نیست.',
+      backupReading: 'در حال خواندن فایل…',
       catImage: 'تصویر',
       catWriting: 'نوشتن',
       catAi: 'هوش مصنوعی',
@@ -306,9 +396,40 @@
     promptsTextLabel: dialog.querySelector('.void-intelligence__prompts-text-label'),
     promptsFormNote: dialog.querySelector('.void-intelligence__prompts-form-note'),
     promptsFormCancel: dialog.querySelector('.void-intelligence__prompts-form-cancel'),
-    promptsFormSave: dialog.querySelector('.void-intelligence__prompts-form-save')
+    promptsFormSave: dialog.querySelector('.void-intelligence__prompts-form-save'),
+    gear: dialog.querySelector('.void-intelligence__gear'),
+    manage: dialog.querySelector('.void-intelligence__manage'),
+    manageTitle: dialog.querySelector('.void-intelligence__manage-title'),
+    manageClose: dialog.querySelector('.void-intelligence__manage-close'),
+    manageHistoryNote: dialog.querySelectorAll('.void-intelligence__manage-note')[0],
+    managePromptsNote: dialog.querySelectorAll('.void-intelligence__manage-note')[1],
+    manageBackupNote: dialog.querySelectorAll('.void-intelligence__manage-note')[2],
+    manageHistoryHeading: dialog.querySelector('.void-intelligence__manage-history').parentNode.querySelector('.void-intelligence__manage-heading'),
+    managePromptsHeading: dialog.querySelector('.void-intelligence__manage-prompts').parentNode.querySelector('.void-intelligence__manage-heading'),
+    manageBackupHeading: dialog.querySelector('.void-intelligence__manage-backup .void-intelligence__manage-heading'),
+    manageHistoryOpen: dialog.querySelector('.void-intelligence__manage-history'),
+    managePromptsOpen: dialog.querySelector('.void-intelligence__manage-prompts'),
+    manageMemory: dialog.querySelector('.void-intelligence__manage-memory'),
+    manageExportHistory: dialog.querySelector('.void-intelligence__manage-export-history'),
+    manageImportHistory: dialog.querySelector('.void-intelligence__manage-import-history'),
+    manageExportPrompts: dialog.querySelector('.void-intelligence__manage-export-prompts'),
+    manageImportPrompts: dialog.querySelector('.void-intelligence__manage-import-prompts'),
+    manageFile: dialog.querySelector('.void-intelligence__manage-file'),
+    manageStatus: dialog.querySelector('.void-intelligence__manage-status'),
+    managePreview: dialog.querySelector('.void-intelligence__manage-preview'),
+    managePreviewText: dialog.querySelector('.void-intelligence__manage-preview-text'),
+    manageModesLabel: dialog.querySelector('.void-intelligence__manage-modes-label'),
+    manageModeTexts: dialog.querySelectorAll('.void-intelligence__manage-mode-text'),
+    manageModeInputs: dialog.querySelectorAll('.void-intelligence__manage-mode input'),
+    manageModeNote: dialog.querySelector('.void-intelligence__manage-mode-note'),
+    manageCancel: dialog.querySelector('.void-intelligence__manage-cancel'),
+    manageRestore: dialog.querySelector('.void-intelligence__manage-restore'),
+    manageConfirm: dialog.querySelector('.void-intelligence__manage-confirm'),
+    manageConfirmText: dialog.querySelector('.void-intelligence__manage-confirm-text'),
+    manageConfirmCancel: dialog.querySelector('.void-intelligence__manage-confirm-cancel'),
+    manageConfirmReplace: dialog.querySelector('.void-intelligence__manage-confirm-replace')
   };
-  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
+  var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel', 'gear', 'manage', 'manageClose'];
   for (var ri = 0; ri < required.length; ri++) {
     if (!els[required[ri]]) return;
   }
@@ -381,6 +502,20 @@
   var promptFormOpen = false;
   var pendingPromptDelete = null;
 
+  /* The settings gateway is one gear in the lower utility row. It opens a
+     nested dialog inside this same window; backup buttons exist only there, so
+     the composer never grows a toolbar. `managePending` is the parsed file
+     waiting behind the preview, and `manageConfirming` the second, explicit
+     Replace question. */
+  var BACKUP_VERSION = 1;
+  var BACKUP_HISTORY_FORMAT = 'void-intelligence-history';
+  var BACKUP_PROMPTS_FORMAT = 'void-intelligence-prompts';
+  var BACKUP_MAX_BYTES = 5 * 1024 * 1024;
+  var manageBusy = false;
+  var managePending = null;
+  var manageConfirming = false;
+  var manageImportKind = '';
+
   function detectLang() {
     try {
       var declared = (doc.documentElement.getAttribute('lang') || '').toLowerCase();
@@ -402,6 +537,12 @@
       .replace('{title}', function () { return value; });
   }
 
+  function fillCounts(template, count, total) {
+    return String(template)
+      .replace('{n}', function () { return count; })
+      .replace('{m}', function () { return total; });
+  }
+
   function noop() {}
 
   function storeReady() {
@@ -411,6 +552,13 @@
   function promptsReady() {
     return !!store && typeof store.listPrompts === 'function' && typeof store.createPrompt === 'function' &&
       typeof store.updatePrompt === 'function' && typeof store.deletePrompt === 'function';
+  }
+
+  function backupReady() {
+    return !!store && typeof store.exportHistory === 'function' &&
+      typeof store.importHistory === 'function' && typeof store.inspectHistory === 'function' &&
+      typeof store.exportPrompts === 'function' && typeof store.importPrompts === 'function' &&
+      typeof store.inspectPrompts === 'function';
   }
 
   function promptCategoryLabel(id) {
@@ -705,6 +853,7 @@
     els.noticeRetry.textContent = S('retry');
     paintHistoryText();
     paintPromptsText();
+    paintManageText();
     updateFootnote();
     labelSend();
     renderLog();
@@ -742,6 +891,7 @@
     /* A window reopened from a saved-conversation view always lands on the conversation:
        the native close event runs in a queued task, and a stale reset must not close the
        history view the visitor has already opened in this new visit. */
+    closeManage(false);
     closeHistoryView(false);
     closePromptsView(false);
     closeResetPending = false;
@@ -774,6 +924,7 @@
 
   function close(refocus) {
     if (!dialog.open) return;
+    closeManage(false);
     wantFocusBack = refocus !== false;
     closeResetPending = true;
     try { dialog.close(); } catch (e) { dialog.removeAttribute('open'); wantFocusBack = false; focusSoft(trigger); }
@@ -785,12 +936,19 @@
   });
   els.closer.addEventListener('click', function () { close(); });
   dialog.addEventListener('click', function (e) { if (e.target === dialog) close(false); });
-  dialog.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
+  /* The nested settings dialog raises its own cancel; this one only owns the outer window. */
+  dialog.addEventListener('cancel', function (e) {
+    if (e.target !== dialog) return;
+    e.preventDefault();
+    close();
+  });
   /* 'close' runs after the browser has put its own focus back, so this is where the mark gets
      the caret it lost — and it is the only place that keeps aria-expanded honest. */
   dialog.addEventListener('close', function () {
     applyTrigger();
     syncPresence();
+    if (els.manage && !els.manage.open) resetManageState();
+    els.gear.setAttribute('aria-expanded', 'false');
     /* A window closed from the history view reopens on the conversation itself. The reset
        runs only for the close() that queued this event; open() has already reset the view
        synchronously, so a stale event must not close a view opened since. */
@@ -2104,6 +2262,408 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* settings gateway and backup                                      */
+  /* ---------------------------------------------------------------- */
+
+  function setManageStatus(text) {
+    if (!els.manageStatus) return;
+    els.manageStatus.textContent = text || '';
+    els.manageStatus.hidden = !text;
+  }
+
+  function setManageButtons() {
+    var off = manageBusy || !backupReady();
+    els.manageExportHistory.disabled = off;
+    els.manageImportHistory.disabled = off;
+    els.manageExportPrompts.disabled = off;
+    els.manageImportPrompts.disabled = off;
+    els.manageHistoryOpen.disabled = !storeReady();
+    els.managePromptsOpen.disabled = !promptsReady();
+    els.manageRestore.disabled = manageBusy;
+    els.manageConfirmReplace.disabled = manageBusy;
+  }
+
+  function resetManageState() {
+    managePending = null;
+    manageConfirming = false;
+    manageImportKind = '';
+    if (els.managePreview) els.managePreview.hidden = true;
+    if (els.manageConfirm) els.manageConfirm.hidden = true;
+    setManageStatus('');
+    var i;
+    for (i = 0; i < els.manageModeInputs.length; i++) {
+      els.manageModeInputs[i].checked = els.manageModeInputs[i].value === 'merge';
+    }
+    setManageButtons();
+  }
+
+  function manageMode() {
+    var i;
+    for (i = 0; i < els.manageModeInputs.length; i++) {
+      if (els.manageModeInputs[i].checked) return els.manageModeInputs[i].value;
+    }
+    return 'merge';
+  }
+
+  function previewTextFor(kind, counts) {
+    if (kind === 'prompts') {
+      return counts.prompts
+        ? fillCounts(S('backupPreviewPrompts'), counts.prompts, 0)
+        : S('backupPreviewPromptsEmpty');
+    }
+    return counts.conversations
+      ? fillCounts(S('backupPreviewHistory'), counts.conversations, counts.messages)
+      : S('backupPreviewHistoryEmpty');
+  }
+
+  function updateManageModeText() {
+    var replace = manageMode() === 'replace';
+    var prompts = managePending && managePending.kind === 'prompts';
+    els.manageModeTexts[0].textContent = S('backupMerge');
+    els.manageModeTexts[1].textContent = S('backupReplace');
+    els.manageModeNote.textContent = S(
+      prompts
+        ? (replace ? 'backupReplacePrompts' : 'backupMergePrompts')
+        : (replace ? 'backupReplaceHistory' : 'backupMergeHistory')
+    );
+  }
+
+  function paintManageText() {
+    if (!els.manage) return;
+    els.gear.setAttribute('aria-label', S('manageOpen'));
+    els.gear.setAttribute('title', S('manageOpen'));
+    els.manageTitle.textContent = S('manage');
+    els.manageClose.setAttribute('aria-label', S('manageClose'));
+    els.manageClose.setAttribute('title', S('manageClose'));
+    els.manageHistoryHeading.textContent = S('history');
+    els.manageHistoryNote.textContent = S('manageHistoryNote');
+    els.manageHistoryOpen.textContent = S('manageHistoryOpen');
+    els.managePromptsHeading.textContent = S('prompts');
+    els.managePromptsNote.textContent = S('managePromptsNote');
+    els.managePromptsOpen.textContent = S('managePromptsOpen');
+    els.manageBackupHeading.textContent = S('manageBackup');
+    els.manageBackupNote.textContent = S('manageBackupNote');
+    els.manageMemory.textContent = S('backupMemory');
+    els.manageMemory.hidden = storeMode === 'idb';
+    els.manageExportHistory.textContent = S('manageExportHistory');
+    els.manageImportHistory.textContent = S('manageImportHistory');
+    els.manageExportPrompts.textContent = S('manageExportPrompts');
+    els.manageImportPrompts.textContent = S('manageImportPrompts');
+    els.manageModesLabel.textContent = S('backupModeLabel');
+    els.manageModeTexts[0].textContent = S('backupMerge');
+    els.manageModeTexts[1].textContent = S('backupReplace');
+    els.manageCancel.textContent = S('backupCancel');
+    els.manageRestore.textContent = S('backupRestore');
+    els.manageConfirmCancel.textContent = S('backupCancel');
+    els.manageConfirmReplace.textContent = S('backupConfirmReplace');
+    if (managePending) {
+      els.managePreviewText.textContent = previewTextFor(managePending.kind, managePending.counts);
+      updateManageModeText();
+      els.manageConfirmText.textContent = S(
+        managePending.kind === 'prompts' ? 'backupConfirmPrompts' : 'backupConfirmHistory'
+      );
+    } else {
+      updateManageModeText();
+    }
+    setManageButtons();
+  }
+
+  function openManage() {
+    if (!els.manage) return;
+    resetManageState();
+    paintManageText();
+    if (!els.manage.open) {
+      try { els.manage.showModal(); } catch (e) { els.manage.setAttribute('open', ''); }
+    }
+    els.gear.setAttribute('aria-expanded', 'true');
+    focusSoft(els.manageHistoryOpen);
+  }
+
+  function closeManage(focus) {
+    els.gear.setAttribute('aria-expanded', 'false');
+    if (!els.manage || !els.manage.open) return;
+    resetManageState();
+    try { els.manage.close(); } catch (e) { els.manage.removeAttribute('open'); }
+    if (focus !== false) focusSoft(els.gear);
+  }
+
+  function cancelManagePreview() {
+    managePending = null;
+    manageConfirming = false;
+    els.managePreview.hidden = true;
+    els.manageConfirm.hidden = true;
+    setManageStatus('');
+    var kind = manageImportKind;
+    focusSoft(kind === 'prompts' ? els.manageImportPrompts : els.manageImportHistory);
+  }
+
+  function cancelManageConfirm() {
+    if (!manageConfirming) return;
+    manageConfirming = false;
+    els.manageConfirm.hidden = true;
+    els.managePreview.hidden = !managePending;
+    focusSoft(els.manageRestore);
+  }
+
+  /* Confirm first, then the preview, then the gateway itself. */
+  function manageEscape() {
+    if (manageBusy) return;
+    if (manageConfirming) { cancelManageConfirm(); return; }
+    if (managePending) { cancelManagePreview(); return; }
+    closeManage();
+  }
+
+  function onManageCancel(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    manageEscape();
+  }
+
+  function manageErrorKey(res) {
+    var error = res && res.error;
+    if (error === 'history_limit' || error === 'prompt_limit') return 'backupLimit';
+    if (error === 'storage_failed') return 'backupStorageFailed';
+    return 'backupInvalid';
+  }
+
+  function backupFileName(base) {
+    var date = new Date();
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    return 'void-' + base + '-' + date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) +
+      '-' + pad(date.getHours()) + pad(date.getMinutes()) + '.json';
+  }
+
+  function downloadBackup(payload, name) {
+    var blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    var url = global.URL.createObjectURL(blob);
+    var link = doc.createElement('a');
+    link.href = url;
+    link.download = name;
+    doc.body.appendChild(link);
+    link.click();
+    doc.body.removeChild(link);
+    setTimeout(function () { try { global.URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+  }
+
+  function exportHistoryBackup() {
+    if (!backupReady() || manageBusy) { setManageStatus(S('backupUnavailable')); return; }
+    manageBusy = true;
+    setManageButtons();
+    setManageStatus('');
+    store.exportHistory().then(function (res) {
+      manageBusy = false;
+      setManageButtons();
+      if (!res || !res.ok) { setManageStatus(S('backupStorageFailed')); return; }
+      downloadBackup({
+        format: BACKUP_HISTORY_FORMAT,
+        version: BACKUP_VERSION,
+        exportedAt: Date.now(),
+        conversations: res.conversations,
+        messages: res.messages
+      }, backupFileName('history'));
+      setManageStatus(fillCounts(S('backupExportHistoryDone'), res.conversations.length, res.messages.length));
+    }, function () {
+      manageBusy = false;
+      setManageButtons();
+      setManageStatus(S('backupStorageFailed'));
+    });
+  }
+
+  function exportPromptsBackup() {
+    if (!backupReady() || manageBusy) { setManageStatus(S('backupUnavailable')); return; }
+    manageBusy = true;
+    setManageButtons();
+    setManageStatus('');
+    store.exportPrompts().then(function (res) {
+      manageBusy = false;
+      setManageButtons();
+      if (!res || !res.ok) { setManageStatus(S('backupStorageFailed')); return; }
+      downloadBackup({
+        format: BACKUP_PROMPTS_FORMAT,
+        version: BACKUP_VERSION,
+        exportedAt: Date.now(),
+        prompts: res.prompts
+      }, backupFileName('prompts'));
+      setManageStatus(fillCounts(S('backupExportPromptsDone'), res.prompts.length, 0));
+    }, function () {
+      manageBusy = false;
+      setManageButtons();
+      setManageStatus(S('backupStorageFailed'));
+    });
+  }
+
+  function pickBackup(kind) {
+    if (!backupReady() || manageBusy) { setManageStatus(S('backupUnavailable')); return; }
+    manageImportKind = kind;
+    managePending = null;
+    manageConfirming = false;
+    els.managePreview.hidden = true;
+    els.manageConfirm.hidden = true;
+    setManageStatus('');
+    try { els.manageFile.click(); } catch (e) { setManageStatus(S('backupUnavailable')); }
+  }
+
+  /* The envelope is judged before any record is looked at, and the store then validates
+     every record before the preview can appear. Nothing is written until Restore. */
+  function envelopeError(kind, payload) {
+    if (!payload || typeof payload !== 'object' || Object.prototype.toString.call(payload) === '[object Array]') {
+      return 'backupInvalid';
+    }
+    if (payload.format !== (kind === 'prompts' ? BACKUP_PROMPTS_FORMAT : BACKUP_HISTORY_FORMAT)) {
+      return 'backupInvalid';
+    }
+    if (typeof payload.version !== 'number' || payload.version !== Math.floor(payload.version) ||
+        payload.version < 1) return 'backupInvalid';
+    if (payload.version > BACKUP_VERSION) return 'backupVersion';
+    if (typeof payload.exportedAt !== 'number' || !isFinite(payload.exportedAt)) return 'backupInvalid';
+    if (kind === 'prompts') return Array.isArray(payload.prompts) ? '' : 'backupInvalid';
+    return Array.isArray(payload.conversations) && Array.isArray(payload.messages) ? '' : 'backupInvalid';
+  }
+
+  function showBackupPreview(kind, payload, counts) {
+    managePending = { kind: kind, payload: payload, counts: counts };
+    manageConfirming = false;
+    els.manageConfirm.hidden = true;
+    els.managePreviewText.textContent = previewTextFor(kind, counts);
+    els.manageModeInputs[0].checked = true;
+    els.manageModeInputs[1].checked = false;
+    updateManageModeText();
+    els.managePreview.hidden = false;
+    setManageStatus('');
+    try { els.manageModeInputs[0].focus(); } catch (e) { focusSoft(els.manageModeInputs[0]); }
+  }
+
+  function inspectBackup(kind, payload) {
+    var bad = envelopeError(kind, payload);
+    if (bad) { setManageStatus(S(bad)); return; }
+    setManageStatus(S('backupReading'));
+    var check;
+    try {
+      check = kind === 'prompts' ? store.inspectPrompts(payload) : store.inspectHistory(payload);
+    } catch (e) {
+      setManageStatus(S('backupInvalid'));
+      return;
+    }
+    Promise.resolve(check).then(function (res) {
+      if (!res || !res.ok) { setManageStatus(S(manageErrorKey(res))); return; }
+      showBackupPreview(kind, payload, res);
+    }, function () {
+      setManageStatus(S('backupInvalid'));
+    });
+  }
+
+  function onManageFile() {
+    var file = els.manageFile.files && els.manageFile.files[0];
+    try { els.manageFile.value = ''; } catch (e) {}
+    if (!file || !manageImportKind) return;
+    var kind = manageImportKind;
+    if (file.size > BACKUP_MAX_BYTES) { setManageStatus(S('backupTooLarge')); return; }
+    setManageStatus(S('backupReading'));
+    var reader = new FileReader();
+    reader.onerror = function () { setManageStatus(S('backupReadFailed')); };
+    reader.onload = function () {
+      var payload;
+      try { payload = JSON.parse(String(reader.result)); } catch (e) {
+        setManageStatus(S('backupInvalid'));
+        return;
+      }
+      inspectBackup(kind, payload);
+    };
+    try { reader.readAsText(file); } catch (e) { setManageStatus(S('backupReadFailed')); }
+  }
+
+  function runManageImport(mode) {
+    if (!managePending || manageBusy) return;
+    var job = managePending;
+    var run;
+    manageBusy = true;
+    setManageButtons();
+    try {
+      run = job.kind === 'prompts' ? store.importPrompts(job.payload, mode) : store.importHistory(job.payload, mode);
+    } catch (e) {
+      manageBusy = false;
+      setManageButtons();
+      setManageStatus(S('backupStorageFailed'));
+      return;
+    }
+    Promise.resolve(run).then(function (res) {
+      manageBusy = false;
+      setManageButtons();
+      if (!res || !res.ok) {
+        els.managePreview.hidden = !managePending;
+        els.manageConfirm.hidden = true;
+        manageConfirming = false;
+        setManageStatus(S(manageErrorKey(res)));
+        focusSoft(els.manageRestore);
+        return;
+      }
+      managePending = null;
+      manageConfirming = false;
+      els.managePreview.hidden = true;
+      els.manageConfirm.hidden = true;
+      if (job.kind === 'prompts') {
+        var promptMessage = mode === 'replace'
+          ? fillCounts(S('backupReplacePromptsDone'), res.total, 0)
+          : fillCounts(S('backupImportPromptsDone'), res.added, 0);
+        if (res.skipped) promptMessage += ' ' + fill(S('backupSkipped'), res.skipped);
+        setManageStatus(promptMessage);
+        if (promptsOpen) loadPrompts();
+        return;
+      }
+      var historyMessage = mode === 'replace'
+        ? fillCounts(S('backupReplaceHistoryDone'), res.totalConversations, res.messagesAdded)
+        : fillCounts(S('backupImportHistoryDone'), res.conversationsAdded, res.messagesAdded);
+      if (res.conversationsSkipped) {
+        historyMessage += ' ' + fill(S('backupSkipped'), res.conversationsSkipped);
+      }
+      setManageStatus(historyMessage);
+      if (mode === 'replace') {
+        /* The stored pointer and every stored conversation were replaced, so the
+           transcript in memory must not outlive them. */
+        activeId = '';
+        history = [];
+        retryText = '';
+        queuedText = '';
+        composing = false;
+        renderLog();
+        syncPresence();
+        labelSend();
+      }
+      if (historyOpen) loadHistory();
+    }, function () {
+      manageBusy = false;
+      setManageButtons();
+      els.managePreview.hidden = !managePending;
+      els.manageConfirm.hidden = true;
+      manageConfirming = false;
+      setManageStatus(S('backupStorageFailed'));
+      focusSoft(els.manageRestore);
+    });
+  }
+
+  function requestManageRestore() {
+    if (!managePending || manageBusy) return;
+    if (manageMode() === 'replace') {
+      manageConfirming = true;
+      els.manageConfirmText.textContent = S(
+        managePending.kind === 'prompts' ? 'backupConfirmPrompts' : 'backupConfirmHistory'
+      );
+      els.managePreview.hidden = true;
+      els.manageConfirm.hidden = false;
+      focusSoft(els.manageConfirmCancel);
+      return;
+    }
+    runManageImport('merge');
+  }
+
+  function confirmManageReplace() {
+    if (!managePending || manageBusy) return;
+    manageConfirming = false;
+    els.manageConfirm.hidden = true;
+    runManageImport('replace');
+  }
+
+  /* ---------------------------------------------------------------- */
   /* conversation                                                     */
   /* ---------------------------------------------------------------- */
 
@@ -2330,11 +2890,68 @@
     });
   }
 
+  if (els.gear) {
+    els.gear.addEventListener('click', openManage);
+    /* The nested dialog owns Escape while it is open: cancel bubbles to no one else. */
+    els.manage.addEventListener('cancel', onManageCancel);
+    /* Handled on keydown as well as cancel: engines differ on whether Escape in a nested
+       modal raises cancel, and the layered order must not depend on that. */
+    els.manage.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      manageEscape();
+    });
+    els.manage.addEventListener('click', function (e) {
+      if (e.target === els.manage) closeManage();
+    });
+    els.manage.addEventListener('close', function () {
+      if (els.manage.open) return;
+      els.gear.setAttribute('aria-expanded', 'false');
+      resetManageState();
+    });
+    els.manageClose.addEventListener('click', function () { closeManage(); });
+    els.manageHistoryOpen.addEventListener('click', function () {
+      if (!storeReady()) { setManageStatus(S('historyUnavailable')); return; }
+      closeManage(false);
+      openHistoryView();
+    });
+    els.managePromptsOpen.addEventListener('click', function () {
+      if (!promptsReady()) { setManageStatus(S('backupUnavailable')); return; }
+      closeManage(false);
+      openPromptsView();
+    });
+    els.manageExportHistory.addEventListener('click', exportHistoryBackup);
+    els.manageImportHistory.addEventListener('click', function () { pickBackup('history'); });
+    els.manageExportPrompts.addEventListener('click', exportPromptsBackup);
+    els.manageImportPrompts.addEventListener('click', function () { pickBackup('prompts'); });
+    els.manageFile.addEventListener('change', onManageFile);
+    els.manageCancel.addEventListener('click', cancelManagePreview);
+    els.manageRestore.addEventListener('click', requestManageRestore);
+    els.manageConfirmCancel.addEventListener('click', cancelManageConfirm);
+    els.manageConfirmReplace.addEventListener('click', confirmManageReplace);
+    for (var modeIndex = 0; modeIndex < els.manageModeInputs.length; modeIndex++) {
+      els.manageModeInputs[modeIndex].addEventListener('change', updateManageModeText);
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* keyboard: while this panel is open the player's shortcuts stop   */
   /* ---------------------------------------------------------------- */
 
   global.addEventListener('keydown', function (e) {
+    /* The settings gateway is open above this panel. Its Escape is handled here, on window
+       capture, because a document-level capture guard elsewhere on the page can stop the
+       event before it reaches either dialog; a sibling listener on this same node is the
+       last place that still sees it. */
+    if (els.manage && els.manage.open) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        manageEscape();
+      }
+      return;
+    }
     if (!dialog.open || covered()) return;
     if (e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;

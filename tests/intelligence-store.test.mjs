@@ -134,6 +134,14 @@ class FakeObjectStore {
     });
     return request;
   }
+  clear() {
+    const request = newRequest();
+    this._finish(request, () => {
+      this.def.records.clear();
+      return undefined;
+    });
+    return request;
+  }
   getAll(query) {
     const request = newRequest();
     this._finish(request, () => {
@@ -823,6 +831,213 @@ async function testMemoryPrompts() {
   eq(store.limits().prompts, 300, 'prompt limit is exposed');
 }
 
+async function testPromptBackup() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  await store.open();
+  const first = (await store.createPrompt({ title: 'One', text: 'Body one', category: 'music', favorite: true })).prompt;
+  const second = (await store.createPrompt({ title: 'Two', text: 'Body two', category: 'writing' })).prompt;
+
+  const exported = await store.exportPrompts();
+  ok(exported.ok, 'prompt backup exported');
+  eq(exported.prompts.length, 2, 'backup carries every prompt');
+  eq(exported.prompts[0].id, second.id, 'backup keeps newest-first order');
+  eq(Object.keys(exported.prompts[0]).sort().join(','),
+    'category,createdAt,favorite,id,text,title,updatedAt', 'exported prompt has only the documented fields');
+
+  eq(await store.inspectPrompts({ prompts: exported.prompts }), { ok: true, prompts: 2 }, 'inspect counts prompts');
+
+  /* Merge never overwrites: the duplicate id is skipped even when its body differs. */
+  const changed = { ...exported.prompts[0], text: 'changed body' };
+  const fresh = {
+    id: 'p-fresh', title: 'Fresh', text: 'New body', category: 'research', favorite: false,
+    createdAt: 5, updatedAt: 6
+  };
+  const merged = await store.importPrompts({ prompts: [changed, fresh] }, 'merge');
+  eq(merged, { ok: true, mode: 'merge', added: 1, skipped: 1, total: 3 }, 'merge adds only the new id');
+  eq((await store.getPrompt(second.id)).text, 'Body two', 'merge keeps the local record');
+
+  /* Replace is isolated to the prompt store. */
+  const conversation = (await store.createConversation({ title: 'Keep me' })).conversation;
+  await store.setActiveConversationId(conversation.id);
+  const replaced = await store.importPrompts({ prompts: [fresh] }, 'replace');
+  eq(replaced, { ok: true, mode: 'replace', added: 1, skipped: 0, total: 1 }, 'replace reports its counts');
+  eq((await store.listPrompts()).map((p) => p.id), ['p-fresh'], 'replace leaves exactly the file records');
+  eq((await store.listConversations()).length, 1, 'a prompt restore never touches conversations');
+  eq(await store.getActiveConversationId(), conversation.id, 'a prompt restore keeps the active pointer');
+
+  eq((await store.importPrompts({ prompts: [fresh] }, 'replace')).added, 1, 'replace accepts a one-record file');
+}
+
+async function testPromptBackupGuardrails() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  await store.open();
+  const kept = (await store.createPrompt({ title: 'Kept', text: 'safe', category: 'general' })).prompt;
+  const valid = {
+    id: 'p-valid', title: 'Valid', text: 'body', category: 'music', favorite: false,
+    createdAt: 10, updatedAt: 10
+  };
+
+  eq(await store.importPrompts({ prompts: [{ ...valid, favorite: 'yes' }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'non-boolean favorite refused');
+  eq(await store.importPrompts({ prompts: [{ ...valid, extra: 1 }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'unknown record key refused');
+  eq(await store.importPrompts({ prompts: [{ ...valid, title: 'x'.repeat(81) }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'over-long title refused');
+  eq(await store.importPrompts({ prompts: [{ ...valid, category: 'Music' }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'non-identifier category refused');
+  eq(await store.importPrompts({ prompts: [valid, { ...valid }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'duplicate ids in one file refused');
+  eq(await store.importPrompts({ prompts: [{ ...valid, id: '' }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'missing id refused');
+  eq(await store.importPrompts({ nope: [] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'a document without a prompts array refused');
+  eq(await store.importPrompts({ prompts: [{ ...valid, text: 'x'.repeat(8001) }] }, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'over-long body refused');
+
+  const tooMany = { prompts: [] };
+  for (let i = 0; i < 301; i++) {
+    tooMany.prompts.push({ ...valid, id: 'p-limit-' + i });
+  }
+  eq(await store.importPrompts(tooMany, 'merge'),
+    { ok: false, error: 'prompt_limit' }, 'a file above the prompt ceiling is refused');
+
+  eq((await store.listPrompts()).length, 1, 'every refused file left the library untouched');
+  eq((await store.getPrompt(kept.id)).text, 'safe', 'the kept prompt is byte-identical');
+}
+
+async function testHistoryBackup() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  await store.open();
+
+  const older = (await store.createConversation({ title: 'Older thread' })).conversation;
+  const pair = await store.appendTurnPair(older.id, 'First question');
+  await store.updateAssistant(older.id, pair.assistant.id, {
+    status: 'done',
+    text: 'First answer',
+    recommendations: [{ id: 'gf-1', title: 'Track', artist: 'Artist' }]
+  });
+  await store.setActiveConversationId(older.id);
+  const prompt = (await store.createPrompt({ title: 'Survives', text: 'prompt body', category: 'lab' })).prompt;
+
+  const exported = await store.exportHistory();
+  ok(exported.ok, 'history backup exported');
+  eq(exported.conversations.length, 1, 'backup carries the conversation');
+  eq(exported.messages.length, 2, 'backup carries both turns');
+  eq(Object.keys(exported.conversations[0]).sort().join(','),
+    'createdAt,id,title,updatedAt', 'exported conversation has only the documented fields');
+  eq(Object.keys(exported.messages[0]).sort().join(','),
+    'content,conversationId,createdAt,id,role,seq,status', 'a plain turn carries no extra fields');
+  eq(exported.messages[1].recommendations, [{ id: 'gf-1', title: 'Track', artist: 'Artist' }],
+    'recommendations round-trip in the backup');
+  ok(!('preferences' in exported) && !('activeConversationId' in exported),
+    'the active pointer is not part of a history backup');
+
+  eq(await store.inspectHistory(exported), { ok: true, conversations: 1, messages: 2 }, 'inspect counts the file');
+
+  const skipped = await store.importHistory(exported, 'merge');
+  eq(skipped, {
+    ok: true, mode: 'merge', conversationsAdded: 0, conversationsSkipped: 1,
+    messagesAdded: 0, messagesSkipped: 2, totalConversations: 1
+  }, 'merge skips a conversation that is already here, with its messages');
+
+  const newFile = {
+    conversations: [
+      { id: 'c-backup', title: 'From a file', createdAt: 40, updatedAt: 50 }
+    ],
+    messages: [
+      { id: 'm-backup-1', conversationId: 'c-backup', role: 'user', content: 'Q from file', createdAt: 40, seq: 1, status: 'done' },
+      { id: 'm-backup-2', conversationId: 'c-backup', role: 'assistant', content: 'A from file', createdAt: 41, seq: 2, status: 'done' }
+    ]
+  };
+  const added = await store.importHistory(newFile, 'merge');
+  eq(added, {
+    ok: true, mode: 'merge', conversationsAdded: 1, conversationsSkipped: 0,
+    messagesAdded: 2, messagesSkipped: 0, totalConversations: 2
+  }, 'merge adds the new conversation and its turns');
+  eq(await store.getActiveConversationId(), older.id, 'merge leaves the active pointer alone');
+
+  const replaced = await store.importHistory(newFile, 'replace');
+  eq(replaced, {
+    ok: true, mode: 'replace', conversationsAdded: 1, conversationsSkipped: 0,
+    messagesAdded: 2, messagesSkipped: 0, totalConversations: 1
+  }, 'replace reports what it wrote');
+  eq((await store.listConversations()).map((c) => c.id), ['c-backup'], 'replace keeps only the file conversations');
+  eq((await store.getMessages('c-backup')).map((m) => m.content), ['Q from file', 'A from file'],
+    'replace keeps the file turns in order');
+  eq(await store.getActiveConversationId(), '', 'replace clears the dangling active pointer');
+  eq((await store.listPrompts()).map((p) => p.id), [prompt.id], 'a history restore never touches the prompt library');
+
+  /* Refusals: nothing may change. */
+  const orphan = {
+    conversations: newFile.conversations,
+    messages: [{ ...newFile.messages[0], conversationId: 'c-missing' }]
+  };
+  eq(await store.importHistory(orphan, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'a message without its conversation refused');
+  const malformed = {
+    conversations: newFile.conversations,
+    messages: [newFile.messages[0], { ...newFile.messages[1], status: 'exploded' }]
+  };
+  eq(await store.importHistory(malformed, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'unknown status refused');
+  const oversizedBody = {
+    conversations: newFile.conversations,
+    messages: [{ ...newFile.messages[0], content: 'x'.repeat(8001) }]
+  };
+  eq(await store.importHistory(oversizedBody, 'merge'),
+    { ok: false, error: 'invalid_backup' }, 'an over-long turn refused');
+
+  const fiftyOne = { conversations: [], messages: [] };
+  for (let i = 0; i < 51; i++) {
+    fiftyOne.conversations.push({ id: 'c-' + i, title: 'C' + i, createdAt: i, updatedAt: i });
+  }
+  eq(await store.importHistory(fiftyOne, 'merge'),
+    { ok: false, error: 'history_limit' }, 'a file above the conversation ceiling refused');
+  const manyTurns = { conversations: [{ id: 'c-fat', title: 'Fat', createdAt: 1, updatedAt: 1 }], messages: [] };
+  for (let i = 1; i <= 201; i++) {
+    manyTurns.messages.push({
+      id: 'm-fat-' + i, conversationId: 'c-fat', role: 'user', content: 'q' + i,
+      createdAt: i, seq: i, status: 'done'
+    });
+  }
+  eq(await store.importHistory(manyTurns, 'merge'),
+    { ok: false, error: 'history_limit' }, 'a conversation above the message ceiling refused');
+
+  eq((await store.listConversations()).map((c) => c.id), ['c-backup'], 'refused restores changed no conversation');
+  eq((await store.getMessages('c-backup')).length, 2, 'refused restores changed no message');
+  eq((await store.listPrompts()).length, 1, 'refused restores changed no prompt');
+}
+
+async function testMemoryBackup() {
+  const win = loadModule();
+  const source = makeStore(win, { indexedDB: null, now: ticker() });
+  await source.open();
+  const conversation = (await source.createConversation({ title: 'Tab thread' })).conversation;
+  await source.appendTurnPair(conversation.id, 'tab question');
+  await source.updateAssistant(conversation.id,
+    (await source.getMessages(conversation.id))[1].id, { status: 'done', text: 'tab answer' });
+  await source.createPrompt({ title: 'Tab prompt', text: 'tab body', category: 'music', favorite: true });
+
+  const history = await source.exportHistory();
+  const prompts = await source.exportPrompts();
+  ok(history.ok && history.messages.length === 2, 'memory mode exports its history');
+  eq(prompts.prompts.length, 1, 'memory mode exports its prompts');
+
+  const target = makeStore(win, { indexedDB: null, now: ticker() });
+  await target.open();
+  eq((await target.importHistory(history, 'replace')).messagesAdded, 2, 'memory mode imports history');
+  eq((await target.importPrompts(prompts, 'replace')).added, 1, 'memory mode imports prompts');
+  eq((await target.listConversations()).length, 1, 'the imported conversation is readable in memory');
+  eq((await target.listPrompts())[0].title, 'Tab prompt', 'the imported prompt is readable in memory');
+  eq((await target.importHistory(history, 'merge')).messagesSkipped, 2, 'memory merge still skips duplicates');
+}
+
 function stripComments(source) {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
 }
@@ -882,6 +1097,10 @@ async function main() {
   await testPromptLimit();
   await testPromptMigrationPreservesConversations();
   await testMemoryPrompts();
+  await testPromptBackup();
+  await testPromptBackupGuardrails();
+  await testHistoryBackup();
+  await testMemoryBackup();
 
   console.log('\n' + checks + ' checks, ' + failures + ' failure(s)');
   if (failures) process.exitCode = 1;
