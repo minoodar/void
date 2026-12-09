@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209h">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209i">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -970,6 +970,13 @@
             </svg>
           </button>
           <button class="void-intelligence__clear" type="button" title="New conversation" aria-label="Start a new conversation">&#8635;</button>
+          <button class="void-intelligence__gear" type="button" aria-haspopup="dialog" aria-expanded="false"
+                  aria-label="Settings and data" title="Settings and data">
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <circle cx="10" cy="10" r="2.4" />
+              <path d="M10 2.9v1.6M10 15.5v1.6M17.1 10h-1.6M4.5 10H2.9M15 5l-1.1 1.1M6.1 13.9 5 15M15 15l-1.1-1.1M6.1 6.1 5 5" />
+            </svg>
+          </button>
           <button class="void-intelligence__close" type="button" aria-label="Close assistant">&#215;</button>
         </div>
       </div>
@@ -1055,16 +1062,7 @@
           <button class="void-intelligence__send" type="button">Send</button>
         </div>
       </div>
-      <div class="void-intelligence__foot">
-        <p class="void-intelligence__footnote">No microphone. No autoplay. This conversation stays in this tab.</p>
-        <button class="void-intelligence__gear" type="button" aria-haspopup="dialog" aria-expanded="false"
-                aria-label="Settings and data" title="Settings and data">
-          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-            <circle cx="10" cy="10" r="2.4" />
-            <path d="M10 2.9v1.6M10 15.5v1.6M17.1 10h-1.6M4.5 10H2.9M15 5l-1.1 1.1M6.1 13.9 5 15M15 15l-1.1-1.1M6.1 6.1 5 5" />
-          </svg>
-        </button>
-      </div>
+      <p class="void-intelligence__footnote">No microphone. No autoplay. This conversation stays in this tab.</p>
     </div>
 
     <dialog class="void-intelligence__manage" aria-labelledby="void-intelligence-manage-title">

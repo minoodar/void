@@ -268,17 +268,28 @@ export default async function (ctx) {
 
   /* ================= A. the one new control ================= */
 
-  say('A1 the gear is a single control in the lower utility row', await evl(`
-    var foot = document.querySelector('.void-intelligence__foot');
-    var gear = foot && foot.querySelector('.void-intelligence__gear');
+  say('A1 the gear is a single control at the end of the head action row', await evl(`
+    var gears = document.querySelectorAll('.void-intelligence__gear');
+    var gear = gears[0];
+    if (!gear) return false;
+    var row = document.querySelector('.void-intelligence__head-actions');
+    var close = document.querySelector('.void-intelligence__close');
     var composer = document.querySelector('.void-intelligence__composer');
-    return !!gear && gear.parentNode === foot &&
+    var icons = row ? row.querySelectorAll('button') : [];
+    var neighbor = icons[icons.length - 2];
+    if (!row || gear.parentNode !== row || !close || !neighbor) return false;
+    var r = gear.getBoundingClientRect();
+    var n = neighbor.getBoundingClientRect();
+    return gears.length === 1 &&
+      icons[icons.length - 1] === close && neighbor === gear &&
       gear.tagName === 'BUTTON' && gear.type === 'button' &&
       gear.getAttribute('aria-haspopup') === 'dialog' &&
       gear.getAttribute('aria-expanded') === 'false' &&
       gear.getAttribute('aria-label') === 'Settings and data' &&
-      gear.getBoundingClientRect().width > 0 &&
-      !composer.contains(gear);`));
+      r.width === n.width && r.height === n.height && r.height >= 30 &&
+      Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) <= 1 &&
+      !composer.contains(gear) &&
+      !document.querySelector('.void-intelligence__foot');`));
   say('A2 the composer still holds only the counter and Send', await evl(`
     var actions = document.querySelector('.void-intelligence__actions');
     return actions.children.length === 2 &&
@@ -550,18 +561,45 @@ export default async function (ctx) {
       document.querySelector('.void-intelligence__gear').getAttribute('aria-label') === 'تنظیمات و داده‌ها' &&
       title.textContent === 'تنظیمات و داده‌ها' &&
       document.querySelector('.void-intelligence__manage-history').textContent.indexOf('تاریخچه') !== -1;`));
+  say('I1b the RTL head row mirrors with the gear beside Close', await evl(`
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var close = document.querySelector('.void-intelligence__close').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
+    return close.right <= gear.left + 0.5 && gear.right <= clear.left + 0.5 &&
+      row.left <= close.left && clear.right <= row.right + 0.5;`));
   await closeManage();
+  await ctx.shot('header-rtl');
   await evl("window.VoidIntelligence.setLang('en'); return true;");
   await ctx.waitFor("document.querySelector('.void-intelligence__manage-title').textContent === 'Settings & data'",
     'English restored', 4000);
   say('I2 English lays the gateway out left-to-right', await evl(`
     return document.getElementById('void-intelligence').getAttribute('dir') === 'ltr' &&
       window.getComputedStyle(document.querySelector('.void-intelligence__manage')).direction === 'ltr';`));
+  say('I2b the LTR head row keeps the gear last before Close', await evl(`
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var close = document.querySelector('.void-intelligence__close').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
+    return clear.right <= gear.left + 0.5 && gear.right <= close.left + 0.5 &&
+      clear.left >= row.left - 0.5 && close.right <= row.right + 0.5;`));
+  await ctx.shot('header-ltr');
 
   /* ================= J. sizes ================= */
 
   await ctx.setViewport(360, 640, true);
   await ctx.evaljs('new Promise(function (resolve) { setTimeout(resolve, 160); })');
+  say('J1b the head row keeps every icon on screen at 360px', await evl(`
+    var head = document.querySelector('.void-intelligence__head').getBoundingClientRect();
+    var row = document.querySelector('.void-intelligence__head-actions').getBoundingClientRect();
+    var titles = document.querySelector('.void-intelligence__titles').getBoundingClientRect();
+    var gear = document.querySelector('.void-intelligence__gear').getBoundingClientRect();
+    return row.right <= head.right + 0.5 && row.left >= head.left - 0.5 &&
+      row.left >= titles.right - 0.5 &&
+      gear.left >= 0 && gear.right <= window.innerWidth &&
+      gear.width >= 30 && gear.height >= 30 &&
+      gear.top >= head.top - 0.5 && gear.bottom <= head.bottom + 0.5;`));
+  await ctx.shot('header-mobile');
   await openManage();
   say('J1 the gateway becomes a bottom sheet at 360px', await evl(`
     var manage = document.querySelector('.void-intelligence__manage');

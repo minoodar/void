@@ -181,6 +181,7 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 
 .void-intelligence__close,
 .void-intelligence__clear,
+.void-intelligence__gear,
 .void-intelligence__history-open,
 .void-intelligence__prompts-open {
   padding: 0;
@@ -204,7 +205,8 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   font-size: 15px;
 }
 .void-intelligence__history-open,
-.void-intelligence__prompts-open {
+.void-intelligence__prompts-open,
+.void-intelligence__gear {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -213,6 +215,7 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 }
 .void-intelligence__history-open svg,
 .void-intelligence__prompts-open svg,
+.void-intelligence__gear svg,
 .void-intelligence__history-back svg,
 .void-intelligence__prompts-back svg {
   display: block;
@@ -223,13 +226,16 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   stroke-linejoin: round;
 }
 .void-intelligence__history-open svg,
-.void-intelligence__prompts-open svg { width: 16px; height: 16px; }
+.void-intelligence__prompts-open svg,
+.void-intelligence__gear svg { width: 16px; height: 16px; }
 .void-intelligence__close:hover,
 .void-intelligence__clear:hover,
+.void-intelligence__gear:hover,
 .void-intelligence__history-open:hover,
 .void-intelligence__prompts-open:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
 .void-intelligence__close:focus-visible,
 .void-intelligence__clear:focus-visible,
+.void-intelligence__gear:focus-visible,
 .void-intelligence__history-open:focus-visible,
 .void-intelligence__history-back:focus-visible,
 .void-intelligence__history-new:focus-visible,
@@ -1213,49 +1219,6 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 }
 .void-intelligence__footnote[hidden] { display: none; }
 
-/* foot and gear ---------------------------------------------------- */
-
-/* One row under the composer: the privacy sentence keeps the space it always had, and the
-   gear sits at the inline end. The gear is the only new visible control in the panel; the
-   backup buttons live behind it, so the composer itself never grows a toolbar. */
-.void-intelligence__foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex: none;
-}
-.void-intelligence__foot .void-intelligence__footnote { flex: 1 1 auto; min-width: 0; }
-
-.void-intelligence__gear {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  color: rgba(var(--vi-silver), .4);
-  cursor: pointer;
-  -webkit-appearance: none; appearance: none;
-  -webkit-tap-highlight-color: transparent;
-  transition: color .18s ease, background .18s ease;
-}
-.void-intelligence__gear svg {
-  display: block;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.35;
-  stroke-linecap: round;
-}
-.void-intelligence__gear:hover { color: rgba(250, 252, 255, .9); background: rgba(var(--vi-silver), .08); }
-.void-intelligence__gear:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
-
 /* settings gateway ------------------------------------------------ */
 
 /* A second dialog inside the first: Chromium stacks modal dialogs, so the gateway gets its
@@ -1540,6 +1503,11 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__manage-head { padding: 12px 15px 8px; }
   .void-intelligence__manage-body { padding: 2px 15px 15px; padding-bottom: max(15px, calc(env(safe-area-inset-bottom, 0px) + 11px)); }
 }
+@media (max-width: 420px) {
+  /* Five head icons leave no room for the tagline at phone width; the title and the
+     conversation itself still introduce the panel. */
+  .void-intelligence__hint { display: none; }
+}
 @media (max-width: 380px) {
   .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
@@ -1553,8 +1521,8 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 @media (max-height: 600px) {
   #void-intelligence { height: 92vh; height: min(92dvh, 560px); max-height: 560px; }
   .void-intelligence__hint { display: none; }
-  /* Only the sentence goes; the gear row stays so settings never becomes unreachable. */
-  .void-intelligence__foot .void-intelligence__footnote { display: none; }
+  /* Settings lives in the head, so a short window only drops the sentence. */
+  .void-intelligence__footnote { display: none; }
   .void-intelligence__presence { width: 50px; height: 50px; }
 }
 @media (min-width: 900px) and (min-height: 640px) {
