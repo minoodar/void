@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261208f">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209b">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -957,10 +957,37 @@
           <p class="void-intelligence__hint">Discovery and recommendations · artists, genres and scenes · songwriting and lyrics · prompts for music AI · what those tools cannot do</p>
         </div>
         <div class="void-intelligence__head-actions">
+          <button class="void-intelligence__history-open" type="button" aria-label="Conversation history" title="Conversation history" aria-expanded="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M10 5.4V10l3 1.7" />
+              <path d="M3.5 7.2A7 7 0 1 1 3 12.3" />
+              <path d="M3.1 3.7v3.6h3.6" />
+            </svg>
+          </button>
           <button class="void-intelligence__clear" type="button" title="New conversation" aria-label="Start a new conversation">&#8635;</button>
           <button class="void-intelligence__close" type="button" aria-label="Close assistant">&#215;</button>
         </div>
       </div>
+      <section class="void-intelligence__history" aria-label="Conversation history">
+        <div class="void-intelligence__history-head">
+          <button class="void-intelligence__history-back" type="button" aria-label="Back to the conversation" title="Back to the conversation">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3 5 8l5 5" /></svg>
+          </button>
+          <span class="void-intelligence__history-title">Conversation history</span>
+          <button class="void-intelligence__history-new" type="button">New</button>
+        </div>
+        <p class="void-intelligence__history-note" hidden></p>
+        <ul class="void-intelligence__history-list" role="list"></ul>
+        <p class="void-intelligence__history-empty" hidden></p>
+        <div class="void-intelligence__history-confirm" hidden>
+          <p class="void-intelligence__history-confirm-text"></p>
+          <div class="void-intelligence__history-confirm-actions">
+            <button class="void-intelligence__history-cancel" type="button">Cancel</button>
+            <button class="void-intelligence__history-confirm-delete" type="button">Delete</button>
+          </div>
+        </div>
+        <button class="void-intelligence__history-delete-all" type="button">Delete all conversations</button>
+      </section>
       <div class="void-intelligence__empty">
         <p class="void-intelligence__empty-text">Ask about music, or bring a lyric to work on.</p>
       </div>
@@ -1900,9 +1927,12 @@
   <!-- Void Intelligence: awakens the triangle above and binds the window after it. Nothing
        is fetched on page load — the Turnstile widget is armed when the panel first opens and
        the model is called only when the visitor presses send. It owns no audio, no queue and
-       no player state, and stores nothing: a reload, a tab close or pagehide ends the
-       conversation. Retire the feature by deleting these two tags and the dialog. -->
-  <script src="void-intelligence.js?v=20261208f" defer></script>
+       no player state. The transcript is saved device-locally by void-intelligence-store.js
+       (IndexedDB on this origin, no identifiers) and restored on the next visit; if that
+       database is unavailable the panel keeps the conversation in memory for the page's life.
+       Retire the feature by deleting these three tags and the dialog. -->
+  <script src="void-intelligence-store.js?v=20261209a" defer></script>
+  <script src="void-intelligence.js?v=20261209b" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
