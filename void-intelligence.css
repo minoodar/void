@@ -176,6 +176,10 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   font-size: 10.5px;
   line-height: 1.5;
   color: rgba(var(--vi-silver), .52);
+  /* One short line by design: it stays secondary and never turns into a paragraph. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .void-intelligence__head-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
@@ -1503,10 +1507,12 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__manage-head { padding: 12px 15px 8px; }
   .void-intelligence__manage-body { padding: 2px 15px 15px; padding-bottom: max(15px, calc(env(safe-area-inset-bottom, 0px) + 11px)); }
 }
-@media (max-width: 420px) {
-  /* Five head icons leave no room for the tagline at phone width; the title and the
-     conversation itself still introduce the panel. */
-  .void-intelligence__hint { display: none; }
+@media (max-width: 480px) {
+  /* At phone width the icon row stops competing with the title: the head wraps, the
+     title and its one-line subtitle take the full width, and the actions sit on their
+     own row with a little more air between them. */
+  .void-intelligence__head { flex-wrap: wrap; row-gap: 8px; }
+  .void-intelligence__head-actions { flex: 1 0 100%; justify-content: flex-end; gap: 6px; }
 }
 @media (max-width: 380px) {
   .void-intelligence__presence { width: 46px; height: 46px; }
