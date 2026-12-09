@@ -181,7 +181,8 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 
 .void-intelligence__close,
 .void-intelligence__clear,
-.void-intelligence__history-open {
+.void-intelligence__history-open,
+.void-intelligence__prompts-open {
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -202,7 +203,8 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   height: 30px;
   font-size: 15px;
 }
-.void-intelligence__history-open {
+.void-intelligence__history-open,
+.void-intelligence__prompts-open {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -210,7 +212,9 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   height: 30px;
 }
 .void-intelligence__history-open svg,
-.void-intelligence__history-back svg {
+.void-intelligence__prompts-open svg,
+.void-intelligence__history-back svg,
+.void-intelligence__prompts-back svg {
   display: block;
   fill: none;
   stroke: currentColor;
@@ -218,10 +222,12 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.void-intelligence__history-open svg { width: 16px; height: 16px; }
+.void-intelligence__history-open svg,
+.void-intelligence__prompts-open svg { width: 16px; height: 16px; }
 .void-intelligence__close:hover,
 .void-intelligence__clear:hover,
-.void-intelligence__history-open:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__history-open:hover,
+.void-intelligence__prompts-open:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
 .void-intelligence__close:focus-visible,
 .void-intelligence__clear:focus-visible,
 .void-intelligence__history-open:focus-visible,
@@ -232,12 +238,27 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 .void-intelligence__history-delete-all:focus-visible,
 .void-intelligence__history-cancel:focus-visible,
 .void-intelligence__history-confirm-delete:focus-visible,
+.void-intelligence__prompts-open:focus-visible,
+.void-intelligence__prompts-back:focus-visible,
+.void-intelligence__prompts-new:focus-visible,
+.void-intelligence__prompts-chip:focus-visible,
+.void-intelligence__prompts-star:focus-visible,
+.void-intelligence__prompts-use:focus-visible,
+.void-intelligence__prompts-copy:focus-visible,
+.void-intelligence__prompts-edit:focus-visible,
+.void-intelligence__prompts-remove:focus-visible,
+.void-intelligence__prompts-cancel:focus-visible,
+.void-intelligence__prompts-confirm-delete:focus-visible,
+.void-intelligence__prompts-form-cancel:focus-visible,
+.void-intelligence__prompts-form-save:focus-visible,
 .void-intelligence__send:focus-visible,
 .void-intelligence__copy:focus-visible,
 .void-intelligence__notice-retry:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; }
 .void-intelligence__clear:disabled,
-.void-intelligence__history-open:disabled { opacity: .38; cursor: default; }
-.void-intelligence__history-open:disabled:hover { background: none; color: rgba(var(--vi-silver), .72); }
+.void-intelligence__history-open:disabled,
+.void-intelligence__prompts-open:disabled { opacity: .38; cursor: default; }
+.void-intelligence__history-open:disabled:hover,
+.void-intelligence__prompts-open:disabled:hover { background: none; color: rgba(var(--vi-silver), .72); }
 
 /* history view ----------------------------------------------------- */
 
@@ -486,6 +507,419 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 }
 .void-intelligence__history-delete-all:hover { color: rgba(255, 205, 192, .92); }
 .void-intelligence__history-delete-all[hidden] { display: none; }
+
+/* prompt library view ---------------------------------------------- */
+
+/* Third view, same window and same head: the conversation, the saved
+   conversations and the prompt library replace one another, so no second
+   dialog is opened and the caret never leaves the panel. */
+.void-intelligence__prompts {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+#void-intelligence[data-view="prompts"] .void-intelligence__prompts { display: flex; }
+#void-intelligence[data-view="prompts"] .void-intelligence__empty,
+#void-intelligence[data-view="prompts"] .void-intelligence__log,
+#void-intelligence[data-view="prompts"] .void-intelligence__composer,
+#void-intelligence[data-view="prompts"] .void-intelligence__notice,
+#void-intelligence[data-view="prompts"] .void-intelligence__status,
+#void-intelligence[data-view="prompts"] .void-intelligence__turnstile,
+#void-intelligence[data-view="prompts"] .void-intelligence__history { display: none; }
+
+.void-intelligence__prompts-head { display: flex; align-items: center; gap: 8px; }
+.void-intelligence__prompts-back {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .72);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-back svg { width: 14px; height: 14px; }
+#void-intelligence[dir="rtl"] .void-intelligence__prompts-back svg { transform: scaleX(-1); }
+.void-intelligence__prompts-back:hover { color: rgba(250, 252, 255, .95); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__prompts-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: rgba(var(--vi-silver), .58);
+}
+.void-intelligence__prompts-new {
+  flex: none;
+  padding: 5px 11px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 999px;
+  background: none;
+  color: rgba(var(--vi-silver), .74);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__prompts-new:hover { color: rgba(250, 252, 255, .95); border-color: rgba(var(--vi-gold), .38); }
+
+.void-intelligence__prompts-tools { display: flex; }
+.void-intelligence__prompts-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 11px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 999px;
+  background: rgba(2, 4, 8, .55);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .34);
+  color: rgba(250, 252, 255, .96);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-appearance: none; appearance: none;
+}
+.void-intelligence__prompts-search::placeholder { color: rgba(var(--vi-silver), .40); }
+.void-intelligence__prompts-search:focus {
+  border-color: rgba(var(--vi-gold), .48);
+  outline: none;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .34), 0 0 0 3px rgba(var(--vi-gold), .12);
+}
+
+/* Same amber sentence as the history view: it is the storage state, not an error. */
+.void-intelligence__prompts-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: rgba(var(--vi-gold), .72);
+}
+.void-intelligence__prompts-note[hidden] { display: none; }
+
+/* Category chips: one row that scrolls sideways rather than wrapping into a
+   block of toolbar. Music is placed early by the script, not by CSS. */
+.void-intelligence__prompts-filters {
+  display: flex;
+  gap: 5px;
+  flex: none;
+  padding: 1px 1px 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.void-intelligence__prompts-filters::-webkit-scrollbar { display: none; }
+.void-intelligence__prompts-chip {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid rgba(var(--vi-silver), .13);
+  border-radius: 999px;
+  background: none;
+  color: rgba(var(--vi-silver), .62);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-chip:hover { color: rgba(250, 252, 255, .92); border-color: rgba(var(--vi-silver), .28); }
+.void-intelligence__prompts-chip[aria-pressed="true"] {
+  border-color: rgba(var(--vi-gold), .44);
+  background: rgba(var(--vi-gold), .10);
+  color: rgba(255, 244, 220, .96);
+}
+
+.void-intelligence__prompts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 1px 2px 3px;
+  list-style: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--vi-silver), .30) rgba(var(--vi-silver), .05);
+}
+.void-intelligence__prompts-list::-webkit-scrollbar { width: 6px; }
+.void-intelligence__prompts-list::-webkit-scrollbar-track { border-radius: 999px; background: rgba(var(--vi-silver), .05); }
+.void-intelligence__prompts-list::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(var(--vi-silver), .28); }
+
+.void-intelligence__prompts-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: none;
+  padding: 8px 10px 7px;
+  border: 1px solid rgba(var(--vi-silver), .09);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(var(--vi-tint), .32), rgba(var(--vi-tint), .22));
+  transition: border-color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-item:hover { border-color: rgba(var(--vi-silver), .20); }
+.void-intelligence__prompts-item[data-favorite="true"] { border-color: rgba(var(--vi-gold), .30); }
+
+.void-intelligence__prompts-main { display: flex; align-items: flex-start; gap: 7px; }
+.void-intelligence__prompts-star {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -1px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .40);
+  font: 13px/1 var(--vi-font);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-star:hover { color: rgba(var(--vi-gold), .80); background: rgba(var(--vi-gold), .08); }
+.void-intelligence__prompts-star[aria-pressed="true"] { color: rgba(var(--vi-gold), .92); }
+
+.void-intelligence__prompts-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.void-intelligence__prompts-item-title {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(250, 252, 255, .94);
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.void-intelligence__prompts-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  font-size: 9.5px;
+  letter-spacing: .03em;
+  color: rgba(var(--vi-silver), .44);
+}
+.void-intelligence__prompts-cat { color: rgba(var(--vi-gold), .64); }
+.void-intelligence__prompts-preview {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(var(--vi-silver), .60);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  max-height: 3.1em;
+  overflow: hidden;
+}
+
+.void-intelligence__prompts-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+/* A flexible spacer between the two text actions and the two round tools. Built
+   from order + a pseudo-element rather than a logical margin: Chromium 70 has no
+   margin-inline, and this stays correct in both directions. */
+.void-intelligence__prompts-actions::before { content: ""; flex: 1 1 auto; order: 3; }
+.void-intelligence__prompts-use { order: 1; }
+.void-intelligence__prompts-copy { order: 2; }
+.void-intelligence__prompts-edit { order: 4; }
+.void-intelligence__prompts-remove { order: 5; }
+.void-intelligence__prompts-use,
+.void-intelligence__prompts-copy {
+  padding: 3px 9px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 8px;
+  background: none;
+  color: rgba(var(--vi-silver), .66);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: .03em;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__prompts-use { border-color: rgba(var(--vi-gold), .30); color: rgba(var(--vi-gold), .82); }
+.void-intelligence__prompts-use:hover { border-color: rgba(var(--vi-gold), .55); color: rgba(255, 244, 220, .98); }
+.void-intelligence__prompts-copy:hover { color: rgba(250, 252, 255, .92); border-color: rgba(var(--vi-silver), .30); }
+.void-intelligence__prompts-edit,
+.void-intelligence__prompts-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: rgba(var(--vi-silver), .50);
+  font: 12px/1 var(--vi-font);
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-edit:hover,
+.void-intelligence__prompts-remove:hover { color: rgba(250, 252, 255, .92); background: rgba(var(--vi-silver), .08); }
+.void-intelligence__prompts-remove:hover { color: rgba(255, 205, 192, .95); }
+
+.void-intelligence__prompts-empty {
+  margin: 0;
+  padding: 8px 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(var(--vi-silver), .62);
+}
+.void-intelligence__prompts-empty[hidden] { display: none; }
+
+.void-intelligence__prompts-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(224, 122, 95, .32);
+  border-radius: 12px;
+  background: rgba(224, 122, 95, .08);
+}
+.void-intelligence__prompts-confirm[hidden] { display: none; }
+.void-intelligence__prompts-confirm-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(255, 220, 208, .90);
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.void-intelligence__prompts-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.void-intelligence__prompts-cancel,
+.void-intelligence__prompts-confirm-delete {
+  padding: 4px 11px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.void-intelligence__prompts-cancel {
+  border: 1px solid rgba(var(--vi-silver), .16);
+  background: none;
+  color: rgba(var(--vi-silver), .74);
+}
+.void-intelligence__prompts-cancel:hover { color: rgba(250, 252, 255, .95); border-color: rgba(var(--vi-silver), .30); }
+.void-intelligence__prompts-confirm-delete {
+  border: 1px solid rgba(224, 122, 95, .52);
+  background: rgba(224, 122, 95, .16);
+  color: rgba(255, 228, 218, .97);
+}
+.void-intelligence__prompts-confirm-delete:hover { background: rgba(224, 122, 95, .26); }
+
+/* The create/edit form takes the section's place while it is open, so the list
+   never fights a form for the same vertical space on a phone. */
+.void-intelligence__prompts.is-editing .void-intelligence__prompts-tools,
+.void-intelligence__prompts.is-editing .void-intelligence__prompts-filters,
+.void-intelligence__prompts.is-editing .void-intelligence__prompts-list,
+.void-intelligence__prompts.is-editing .void-intelligence__prompts-empty,
+.void-intelligence__prompts.is-editing .void-intelligence__prompts-confirm { display: none; }
+
+.void-intelligence__prompts-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1px 2px 3px;
+}
+.void-intelligence__prompts-form[hidden] { display: none; }
+.void-intelligence__prompts-field { display: flex; flex-direction: column; gap: 4px; }
+.void-intelligence__prompts-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .10em;
+  text-transform: uppercase;
+  color: rgba(var(--vi-silver), .50);
+}
+.void-intelligence__prompts-name,
+.void-intelligence__prompts-category,
+.void-intelligence__prompts-text {
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(var(--vi-silver), .14);
+  border-radius: 10px;
+  background: rgba(2, 4, 8, .55);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .34);
+  color: rgba(250, 252, 255, .96);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  -webkit-appearance: none; appearance: none;
+}
+.void-intelligence__prompts-category { border-radius: 10px; }
+.void-intelligence__prompts-category option { background: rgb(var(--vi-tint)); color: rgba(250, 252, 255, .96); }
+.void-intelligence__prompts-text {
+  min-height: 92px;
+  max-height: 180px;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.void-intelligence__prompts-name:focus,
+.void-intelligence__prompts-category:focus,
+.void-intelligence__prompts-text:focus {
+  border-color: rgba(var(--vi-gold), .48);
+  outline: none;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .34), 0 0 0 3px rgba(var(--vi-gold), .12);
+}
+.void-intelligence__prompts-form-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: rgba(255, 214, 200, .80);
+}
+.void-intelligence__prompts-form-note[hidden] { display: none; }
+.void-intelligence__prompts-form-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 1px; }
+.void-intelligence__prompts-form-cancel {
+  padding: 5px 12px;
+  border: 1px solid rgba(var(--vi-silver), .16);
+  border-radius: 999px;
+  background: none;
+  color: rgba(var(--vi-silver), .74);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, border-color .18s ease;
+}
+.void-intelligence__prompts-form-cancel:hover { color: rgba(250, 252, 255, .95); border-color: rgba(var(--vi-silver), .30); }
+.void-intelligence__prompts-form-save {
+  padding: 5px 14px;
+  border: 1px solid rgba(var(--vi-gold), .48);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--vi-gold), .24), rgba(var(--vi-gold), .09));
+  color: rgba(255, 243, 214, .98);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .18s ease, border-color .18s ease;
+}
+.void-intelligence__prompts-form-save:hover { border-color: rgba(var(--vi-gold), .70); background: linear-gradient(180deg, rgba(var(--vi-gold), .34), rgba(var(--vi-gold), .13)); }
+.void-intelligence__prompts-form-save:disabled { opacity: .5; cursor: default; }
 
 /* empty state ------------------------------------------------------ */
 
@@ -801,12 +1235,19 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__history-name { font-size: 12px; }
   .void-intelligence__history-rename,
   .void-intelligence__history-remove { width: 24px; height: 24px; }
+  .void-intelligence__prompts-item { padding: 8px; }
+  .void-intelligence__prompts-item-title { font-size: 12px; }
+  .void-intelligence__prompts-text { max-height: 150px; }
 }
 @media (max-width: 380px) {
   .void-intelligence__presence { width: 46px; height: 46px; }
   .void-intelligence__send { min-width: 68px; }
   .void-intelligence__history-new { padding: 4px 9px; }
   .void-intelligence__history-title { letter-spacing: .08em; }
+  .void-intelligence__prompts-new { padding: 4px 9px; }
+  .void-intelligence__prompts-title { letter-spacing: .08em; }
+  .void-intelligence__prompts-use,
+  .void-intelligence__prompts-copy { padding: 3px 7px; }
 }
 @media (max-height: 600px) {
   #void-intelligence { height: 92vh; height: min(92dvh, 560px); max-height: 560px; }
@@ -826,6 +1267,13 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   .void-intelligence__history-rename, .void-intelligence__history-remove,
   .void-intelligence__history-cancel, .void-intelligence__history-confirm-delete,
   .void-intelligence__history-delete-all,
+  .void-intelligence__prompts-open, .void-intelligence__prompts-back,
+  .void-intelligence__prompts-new, .void-intelligence__prompts-chip,
+  .void-intelligence__prompts-item, .void-intelligence__prompts-star,
+  .void-intelligence__prompts-use, .void-intelligence__prompts-copy,
+  .void-intelligence__prompts-edit, .void-intelligence__prompts-remove,
+  .void-intelligence__prompts-cancel, .void-intelligence__prompts-confirm-delete,
+  .void-intelligence__prompts-form-cancel, .void-intelligence__prompts-form-save,
   .void-intelligence__send, .void-intelligence__copy { transition: none; }
   .void-intelligence__turn--pending .void-intelligence__dots { animation: none; }
   /* The mark itself still changes form (that is information, not decoration), but the halo stops

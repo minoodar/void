@@ -658,12 +658,14 @@ async function testNoSensitiveDataStored() {
     recommendations: [{ id: 'gf-001', title: 'Song', artist: 'Artist' }]
   });
   await store.setActiveConversationId(conversation.id);
+  await store.createPrompt({ title: 'Private prompt', text: 'local only', category: 'music', favorite: true });
 
   const dumped = dumpDatabase(idb);
   const allowed = {
     conversations: ['id', 'title', 'createdAt', 'updatedAt'],
     messages: ['id', 'conversationId', 'role', 'content', 'createdAt', 'seq', 'status', 'recommendations'],
-    preferences: ['key', 'value']
+    preferences: ['key', 'value'],
+    prompts: ['id', 'title', 'text', 'category', 'favorite', 'createdAt', 'updatedAt']
   };
   for (const storeName of Object.keys(dumped)) {
     for (const record of dumped[storeName]) {
@@ -677,6 +679,148 @@ async function testNoSensitiveDataStored() {
   ok(!/bearer|authorization|set-cookie|cf-connecting-ip/i.test(serialized), 'no headers or credentials in storage');
   const preferenceKeys = dumped.preferences.map((record) => record.key);
   eq(preferenceKeys, ['activeConversationId'], 'preferences hold only the active conversation pointer');
+}
+
+async function testPromptCrud() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+
+  const made = await store.createPrompt({
+    title: '  Lyric opener  ',
+    text: 'Write a first line\r\nabout rain',
+    category: 'Music',
+    favorite: true
+  });
+  ok(made.ok, 'prompt created');
+  const prompt = made.prompt;
+  eq(prompt.title, 'Lyric opener', 'prompt title is trimmed');
+  eq(prompt.text, 'Write a first line\nabout rain', 'newlines are normalised');
+  eq(prompt.category, 'music', 'category is lowercased');
+  eq(prompt.favorite, true, 'favorite stored as boolean');
+  ok(prompt.createdAt > 0 && prompt.updatedAt > 0, 'prompt carries timestamps');
+  ok(/^p/.test(prompt.id), 'prompt id uses the prompt prefix');
+
+  const fallback = await store.createPrompt({ title: 'Odd', text: 'x', category: 'not a category!', favorite: 'yes' });
+  eq(fallback.prompt.category, 'general', 'unknown category falls back to general');
+  eq(fallback.prompt.favorite, false, 'non-boolean favorite is false');
+
+  eq((await store.listPrompts()).map((item) => item.title), ['Odd', 'Lyric opener'], 'newest prompt listed first');
+
+  const updated = await store.updatePrompt(prompt.id, { title: 'Better opener', favorite: false });
+  ok(updated.ok, 'prompt update accepted');
+  eq(updated.prompt.title, 'Better opener', 'title patched');
+  eq(updated.prompt.favorite, false, 'favorite patched');
+  ok(updated.prompt.updatedAt > prompt.updatedAt, 'update bumps updatedAt');
+  eq((await store.listPrompts())[0].title, 'Better opener', 'update moves the prompt to the top');
+
+  const removed = await store.deletePrompt(prompt.id);
+  eq(removed, { ok: true, deleted: true }, 'prompt deleted');
+  eq(await store.deletePrompt(prompt.id), { ok: true, deleted: false }, 'deleting a missing prompt is harmless');
+  eq((await store.listPrompts()).length, 1, 'one prompt remains');
+  eq(await store.getPrompt(prompt.id), null, 'deleted prompt cannot be read');
+}
+
+async function testPromptValidation() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+
+  eq(await store.createPrompt({ title: '', text: 'x' }), { ok: false, error: 'invalid_prompt' }, 'empty title refused');
+  eq(await store.createPrompt({ title: 'x', text: '   ' }), { ok: false, error: 'invalid_prompt' }, 'empty text refused');
+  eq(
+    await store.createPrompt({ title: 'x', text: 'y'.repeat(8001) }),
+    { ok: false, error: 'prompt_too_long' },
+    'body over the ceiling refused'
+  );
+
+  const created = await store.createPrompt({ title: 'T', text: 'Body' });
+  const id = created.prompt.id;
+  eq(await store.updatePrompt(id, { title: '  ' }), { ok: false, error: 'invalid_title' }, 'blank update title refused');
+  eq(await store.updatePrompt(id, { text: '  ' }), { ok: false, error: 'invalid_text' }, 'blank update text refused');
+  eq(await store.updatePrompt('p-missing', { title: 'x' }), { ok: false, error: 'prompt_not_found' }, 'missing prompt update refused');
+
+  const untouched = await store.getPrompt(id);
+  eq(untouched.title, 'T', 'refused updates write nothing');
+  eq(untouched.text, 'Body', 'refused updates keep the body');
+}
+
+async function testPromptLimit() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  for (let i = 0; i < 300; i++) {
+    const made = await store.createPrompt({ title: 'P' + i, text: 'body ' + i });
+    if (!made.ok) throw new Error('prompt create failed at ' + i);
+  }
+  eq(
+    await store.createPrompt({ title: 'P300', text: 'one too many' }),
+    { ok: false, error: 'prompt_limit' },
+    '301st prompt refused'
+  );
+  eq((await store.listPrompts()).length, 300, 'existing prompts are not evicted');
+  await store.deletePrompt((await store.listPrompts())[0].id);
+  ok((await store.createPrompt({ title: 'P300', text: 'fits now' })).ok, 'a freed slot accepts a new prompt');
+}
+
+/* A version 1 database is what the panel shipped before prompts existed. Opening it with this
+   module must add the prompts store and leave every conversation row byte-identical. */
+async function testPromptMigrationPreservesConversations() {
+  const win = loadModule();
+  const idb = new FakeIndexedDB();
+  const oldDefinitions = {
+    conversations: {
+      keyPath: 'id',
+      indexes: { updatedAt: { keyPath: 'updatedAt' } },
+      records: new Map([['c-old', { id: 'c-old', title: 'Before prompts', createdAt: 10, updatedAt: 20 }]])
+    },
+    messages: {
+      keyPath: 'id',
+      indexes: {
+        byConversationSeq: { keyPath: ['conversationId', 'seq'] },
+        conversationId: { keyPath: 'conversationId' }
+      },
+      records: new Map([
+        ['m-1', { id: 'm-1', conversationId: 'c-old', role: 'user', content: 'hello', createdAt: 11, seq: 1, status: 'done' }],
+        ['m-2', { id: 'm-2', conversationId: 'c-old', role: 'assistant', content: 'hi', createdAt: 12, seq: 2, status: 'done' }]
+      ])
+    },
+    preferences: {
+      keyPath: 'key',
+      indexes: {},
+      records: new Map([['activeConversationId', { key: 'activeConversationId', value: 'c-old' }]])
+    }
+  };
+  idb.databases.set(DB, { version: 1, definitions: oldDefinitions, database: new FakeDatabase(DB, 1, oldDefinitions) });
+
+  const store = makeStore(win, { indexedDB: idb, now: ticker() });
+  eq(await store.open(), { ok: true, mode: 'idb' }, 'version 1 database opens');
+  eq(idb.databases.get(DB).version, 2, 'database upgraded to version 2');
+  ok(Object.prototype.hasOwnProperty.call(idb.databases.get(DB).definitions, 'prompts'), 'prompts store created');
+
+  const conversations = await store.listConversations();
+  eq(conversations.length, 1, 'conversation survived the upgrade');
+  eq(conversations[0].title, 'Before prompts', 'conversation title unchanged');
+  eq((await store.getMessages('c-old')).map((m) => m.content), ['hello', 'hi'], 'messages survived the upgrade');
+  eq(await store.getActiveConversationId(), 'c-old', 'active pointer survived the upgrade');
+
+  const made = await store.createPrompt({ title: 'New after upgrade', text: 'body', category: 'music' });
+  ok(made.ok, 'prompts work after the upgrade');
+  eq((await store.listPrompts()).length, 1, 'prompt stored in the new store');
+  eq((await store.listConversations()).length, 1, 'prompt write does not touch conversations');
+}
+
+async function testMemoryPrompts() {
+  const win = loadModule();
+  const store = makeStore(win, { indexedDB: null, now: ticker() });
+  eq(await store.open(), { ok: true, mode: 'memory' }, 'memory mode opens');
+  const made = await store.createPrompt({ title: 'Memory prompt', text: 'held in the tab', category: 'writing' });
+  ok(made.ok, 'memory prompt created');
+  eq((await store.listPrompts()).length, 1, 'memory prompt listed');
+  ok((await store.updatePrompt(made.prompt.id, { favorite: true })).prompt.favorite, 'memory prompt updated');
+  eq((await store.deletePrompt(made.prompt.id)).deleted, true, 'memory prompt deleted');
+  eq((await store.listPrompts()).length, 0, 'memory prompt gone');
+  eq(store.limits().prompts, 300, 'prompt limit is exposed');
 }
 
 function stripComments(source) {
@@ -733,6 +877,11 @@ async function main() {
   await testUnavailableFallbacks();
   await testVersionChangeReopens();
   await testNoSensitiveDataStored();
+  await testPromptCrud();
+  await testPromptValidation();
+  await testPromptLimit();
+  await testPromptMigrationPreservesConversations();
+  await testMemoryPrompts();
 
   console.log('\n' + checks + ' checks, ' + failures + ' failure(s)');
   if (failures) process.exitCode = 1;

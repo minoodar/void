@@ -76,6 +76,53 @@
       historyRename: 'Rename',
       historyRemove: 'Delete',
       historyUntitled: 'Untitled conversation',
+      prompts: 'Prompt library',
+      promptsBack: 'Back to the conversation',
+      promptsNew: 'New',
+      promptsSearch: 'Search prompts',
+      promptsSearchPlaceholder: 'Search prompts…',
+      promptsFilterLabel: 'Filter by category',
+      promptsEmpty: 'No prompts yet. Save the instructions you reuse, then send one when you need it.',
+      promptsNoMatch: 'No prompt matches that search.',
+      promptsUnavailable: 'The prompt library is unavailable in this page.',
+      promptsMemory: 'This browser is not keeping the prompt library right now, so prompts last only while this tab is open.',
+      promptFormNew: 'New prompt',
+      promptFormEdit: 'Edit prompt',
+      promptUntitled: 'Untitled prompt',
+      promptTitle: 'Title',
+      promptCategory: 'Category',
+      promptText: 'Prompt text',
+      promptSave: 'Save',
+      promptCancel: 'Cancel',
+      promptRequired: 'A title and prompt text are required.',
+      promptLimit: 'The prompt library is full.',
+      promptSaveFailed: 'The prompt could not be saved.',
+      promptDeleteConfirm: 'Delete “{title}”? This cannot be undone.',
+      promptDelete: 'Delete',
+      promptRemove: 'Delete prompt',
+      promptEdit: 'Edit prompt',
+      promptStar: 'Favorite',
+      promptUnstar: 'Remove from favorites',
+      promptUse: 'Use',
+      promptUseLabel: 'Insert “{title}” into the message',
+      promptCopy: 'Copy',
+      promptCopied: 'Copied',
+      promptCopyFailed: 'Copy failed',
+      promptTrimmed: 'That prompt is longer than one message allows, so it was shortened to fit.',
+      promptAll: 'All',
+      promptFavorites: 'Favorites',
+      catImage: 'Image',
+      catWriting: 'Writing',
+      catAi: 'AI',
+      catDevelopment: 'Development',
+      catArchitecture: 'Architecture',
+      catMusic: 'Music',
+      catResearch: 'Research',
+      catManagement: 'Management',
+      catSystem: 'System',
+      catTools: 'Tools & Workflow',
+      catLab: 'Lab',
+      catGeneral: 'General',
       notConfigured: 'The assistant is not connected yet — its service address still has to be filled in.',
       noTurnstile: 'The human check could not load. Check your connection and try again.',
       /* The retry button beside this sentence reads "Try again", so it asks in different words. */
@@ -128,6 +175,53 @@
       historyRename: 'تغییر نام',
       historyRemove: 'حذف',
       historyUntitled: 'گفت‌وگوی بی‌نام',
+      prompts: 'کتابخانهٔ پرامپت',
+      promptsBack: 'بازگشت به گفتگو',
+      promptsNew: 'تازه',
+      promptsSearch: 'جستجوی پرامپت',
+      promptsSearchPlaceholder: 'جستجوی پرامپت…',
+      promptsFilterLabel: 'فیلتر بر اساس دسته',
+      promptsEmpty: 'هنوز پرامپتی اینجا نیست. دستورهایی را که بازبه‌کار می‌بری ذخیره کن و هر وقت خواستی بفرست.',
+      promptsNoMatch: 'هیچ پرامپتی با این جستجو نمی‌خواند.',
+      promptsUnavailable: 'کتابخانهٔ پرامپت در این صفحه در دسترس نیست.',
+      promptsMemory: 'این مرورگر همین حالا کتابخانهٔ پرامپت را ذخیره نمی‌کند؛ پرامپت‌ها فقط تا باز بودن همین تب می‌مانند.',
+      promptFormNew: 'پرامپت تازه',
+      promptFormEdit: 'ویرایش پرامپت',
+      promptUntitled: 'پرامپت بی‌نام',
+      promptTitle: 'عنوان',
+      promptCategory: 'دسته',
+      promptText: 'متن پرامپت',
+      promptSave: 'ذخیره',
+      promptCancel: 'انصراف',
+      promptRequired: 'عنوان و متن پرامپت لازم است.',
+      promptLimit: 'کتابخانهٔ پرامپت پر است.',
+      promptSaveFailed: 'پرامپت ذخیره نشد.',
+      promptDeleteConfirm: '«{title}» حذف شود؟ این کار برگشت‌پذیر نیست.',
+      promptDelete: 'حذف',
+      promptRemove: 'حذف پرامپت',
+      promptEdit: 'ویرایش پرامپت',
+      promptStar: 'ستاره‌دار',
+      promptUnstar: 'برداشتن از ستاره‌دارها',
+      promptUse: 'استفاده',
+      promptUseLabel: 'درج «{title}» در پیام',
+      promptCopy: 'کپی',
+      promptCopied: 'کپی شد',
+      promptCopyFailed: 'کپی نشد',
+      promptTrimmed: 'این پرامپت از اندازهٔ یک پیام بلندتر است و برای جا شدن کوتاه شد.',
+      promptAll: 'همه',
+      promptFavorites: 'ستاره‌دار',
+      catImage: 'تصویر',
+      catWriting: 'نوشتن',
+      catAi: 'هوش مصنوعی',
+      catDevelopment: 'توسعه',
+      catArchitecture: 'معماری',
+      catMusic: 'موسیقی',
+      catResearch: 'پژوهش',
+      catManagement: 'مدیریت',
+      catSystem: 'سیستم',
+      catTools: 'ابزارها و گردش کار',
+      catLab: 'آزمایشگاه',
+      catGeneral: 'عمومی',
       notConfigured: 'دستیار هنوز به سرویسش وصل نشده — نشانی آن باید وارد شود.',
       noTurnstile: 'بررسی انسانی بارگذاری نشد. اتصال را ببین و دوباره تلاش کن.',
       challengeTimeout: 'بررسی انسانی بیش از حد طول کشید. یک بار دیگر امتحان کن.',
@@ -188,7 +282,31 @@
     historyConfirmText: dialog.querySelector('.void-intelligence__history-confirm-text'),
     historyConfirmDelete: dialog.querySelector('.void-intelligence__history-confirm-delete'),
     historyCancel: dialog.querySelector('.void-intelligence__history-cancel'),
-    historyDeleteAll: dialog.querySelector('.void-intelligence__history-delete-all')
+    historyDeleteAll: dialog.querySelector('.void-intelligence__history-delete-all'),
+    promptsOpenBtn: dialog.querySelector('.void-intelligence__prompts-open'),
+    promptsSection: dialog.querySelector('.void-intelligence__prompts'),
+    promptsBack: dialog.querySelector('.void-intelligence__prompts-back'),
+    promptsTitle: dialog.querySelector('.void-intelligence__prompts-title'),
+    promptsNew: dialog.querySelector('.void-intelligence__prompts-new'),
+    promptsSearch: dialog.querySelector('.void-intelligence__prompts-search'),
+    promptsNote: dialog.querySelector('.void-intelligence__prompts-note'),
+    promptsFilters: dialog.querySelector('.void-intelligence__prompts-filters'),
+    promptsList: dialog.querySelector('.void-intelligence__prompts-list'),
+    promptsEmpty: dialog.querySelector('.void-intelligence__prompts-empty'),
+    promptsConfirm: dialog.querySelector('.void-intelligence__prompts-confirm'),
+    promptsConfirmText: dialog.querySelector('.void-intelligence__prompts-confirm-text'),
+    promptsConfirmDelete: dialog.querySelector('.void-intelligence__prompts-confirm-delete'),
+    promptsCancel: dialog.querySelector('.void-intelligence__prompts-cancel'),
+    promptsForm: dialog.querySelector('.void-intelligence__prompts-form'),
+    promptsName: dialog.querySelector('.void-intelligence__prompts-name'),
+    promptsNameLabel: dialog.querySelector('.void-intelligence__prompts-name-label'),
+    promptsCategory: dialog.querySelector('.void-intelligence__prompts-category'),
+    promptsCategoryLabel: dialog.querySelector('.void-intelligence__prompts-category-label'),
+    promptsText: dialog.querySelector('.void-intelligence__prompts-text'),
+    promptsTextLabel: dialog.querySelector('.void-intelligence__prompts-text-label'),
+    promptsFormNote: dialog.querySelector('.void-intelligence__prompts-form-note'),
+    promptsFormCancel: dialog.querySelector('.void-intelligence__prompts-form-cancel'),
+    promptsFormSave: dialog.querySelector('.void-intelligence__prompts-form-save')
   };
   var required = ['title', 'hint', 'log', 'empty', 'emptyText', 'status', 'input', 'counter', 'send', 'clear', 'closer', 'notice', 'noticeText', 'noticeRetry', 'turnstile', 'panel'];
   for (var ri = 0; ri < required.length; ri++) {
@@ -237,6 +355,32 @@
   var cancelRename = null;
   var pendingDelete = null;
 
+  /* The prompt library is a second face of the same window. `promptEditingId` empty means the
+     form is creating; `promptFormOpen` is the single source of truth for that state because an
+     empty id is also valid while the form is closed. */
+  var PROMPT_CATEGORIES = [
+    { id: 'music', key: 'catMusic' },
+    { id: 'writing', key: 'catWriting' },
+    { id: 'ai', key: 'catAi' },
+    { id: 'image', key: 'catImage' },
+    { id: 'development', key: 'catDevelopment' },
+    { id: 'architecture', key: 'catArchitecture' },
+    { id: 'research', key: 'catResearch' },
+    { id: 'management', key: 'catManagement' },
+    { id: 'system', key: 'catSystem' },
+    { id: 'tools', key: 'catTools' },
+    { id: 'lab', key: 'catLab' },
+    { id: 'general', key: 'catGeneral' }
+  ];
+  var promptsOpen = false;
+  var promptsBusy = false;
+  var promptList = [];
+  var promptFilter = 'all';
+  var promptQuery = '';
+  var promptEditingId = '';
+  var promptFormOpen = false;
+  var pendingPromptDelete = null;
+
   function detectLang() {
     try {
       var declared = (doc.documentElement.getAttribute('lang') || '').toLowerCase();
@@ -262,6 +406,32 @@
 
   function storeReady() {
     return !!store && typeof store.appendTurnPair === 'function' && typeof store.updateAssistant === 'function';
+  }
+
+  function promptsReady() {
+    return !!store && typeof store.listPrompts === 'function' && typeof store.createPrompt === 'function' &&
+      typeof store.updatePrompt === 'function' && typeof store.deletePrompt === 'function';
+  }
+
+  function promptCategoryLabel(id) {
+    for (var i = 0; i < PROMPT_CATEGORIES.length; i++) {
+      if (PROMPT_CATEGORIES[i].id === id) return S(PROMPT_CATEGORIES[i].key);
+    }
+    return S('catGeneral');
+  }
+
+  /* Same ordered-subsequence rule the source extension uses for its prompt finder: every
+     character of the query must appear in order, not necessarily together. */
+  function promptMatches(query, text) {
+    if (!query) return true;
+    if (!text) return false;
+    var q = query.toLowerCase();
+    var t = text.toLowerCase();
+    var qi = 0;
+    for (var i = 0; i < t.length && qi < q.length; i++) {
+      if (t.charAt(i) === q.charAt(qi)) qi++;
+    }
+    return qi === q.length;
   }
 
   /* The device sentence is only true once the database actually answered; until then, and in
@@ -534,6 +704,7 @@
     els.closer.setAttribute('title', S('close'));
     els.noticeRetry.textContent = S('retry');
     paintHistoryText();
+    paintPromptsText();
     updateFootnote();
     labelSend();
     renderLog();
@@ -572,6 +743,7 @@
        the native close event runs in a queued task, and a stale reset must not close the
        history view the visitor has already opened in this new visit. */
     closeHistoryView(false);
+    closePromptsView(false);
     closeResetPending = false;
     if (!dialog.open) {
       try { dialog.showModal(); } catch (e) { dialog.setAttribute('open', ''); }
@@ -631,6 +803,18 @@
         pendingDelete = null;
         if (els.historyConfirm) els.historyConfirm.hidden = true;
         els.historyOpenBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (promptsOpen) {
+        promptsOpen = false;
+        promptFormOpen = false;
+        promptEditingId = '';
+        pendingPromptDelete = null;
+        dialog.removeAttribute('data-view');
+        if (els.promptsSection) els.promptsSection.classList.remove('is-editing');
+        if (els.promptsForm) els.promptsForm.hidden = true;
+        if (els.promptsConfirm) els.promptsConfirm.hidden = true;
+        if (els.promptsNew) els.promptsNew.hidden = false;
+        if (els.promptsOpenBtn) els.promptsOpenBtn.setAttribute('aria-expanded', 'false');
       }
     }
     /* A check that never answered must not outlive the window it was waiting inside: the held
@@ -1245,6 +1429,7 @@
       storeMode = result && result.mode === 'idb' ? 'idb' : 'memory';
       updateFootnote();
       if (historyOpen) loadHistory();
+      if (promptsOpen) drawPrompts();
       if (storeMode !== 'idb') return '';
       return store.getActiveConversationId();
     }).then(function (id) {
@@ -1285,6 +1470,7 @@
 
   function openHistoryView() {
     if (!els.historySection) return;
+    closePromptsView(false);
     historyOpen = true;
     dialog.setAttribute('data-view', 'history');
     if (els.historyOpenBtn) els.historyOpenBtn.setAttribute('aria-expanded', 'true');
@@ -1527,6 +1713,397 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* prompt library                                                   */
+  /* ---------------------------------------------------------------- */
+
+  function closePromptsView(focus) {
+    if (!promptsOpen) return;
+    promptsOpen = false;
+    promptFormOpen = false;
+    promptEditingId = '';
+    pendingPromptDelete = null;
+    if (els.promptsSection) els.promptsSection.classList.remove('is-editing');
+    if (els.promptsForm) els.promptsForm.hidden = true;
+    if (els.promptsConfirm) els.promptsConfirm.hidden = true;
+    if (els.promptsNew) els.promptsNew.hidden = false;
+    if (els.promptsTitle) els.promptsTitle.textContent = S('prompts');
+    if (els.promptsOpenBtn) els.promptsOpenBtn.setAttribute('aria-expanded', 'false');
+    if (dialog.getAttribute('data-view') === 'prompts') dialog.removeAttribute('data-view');
+    if (focus !== false) focusSoft(els.input);
+  }
+
+  function openPromptsView() {
+    if (!els.promptsSection) return;
+    closeHistoryView(false);
+    closePromptsView(false);
+    promptsOpen = true;
+    promptFilter = 'all';
+    promptQuery = '';
+    if (els.promptsSearch) els.promptsSearch.value = '';
+    dialog.setAttribute('data-view', 'prompts');
+    if (els.promptsOpenBtn) els.promptsOpenBtn.setAttribute('aria-expanded', 'true');
+    els.promptsTitle.textContent = S('prompts');
+    loadPrompts();
+    focusSoft(els.promptsSearch);
+  }
+
+  function loadPrompts() {
+    if (!els.promptsList || promptsBusy) return;
+    promptsBusy = true;
+    if (!promptsReady()) {
+      promptList = [];
+      promptsBusy = false;
+      drawPrompts();
+      return;
+    }
+    store.listPrompts().then(function (items) {
+      promptsBusy = false;
+      promptList = items || [];
+      drawPrompts();
+    }, function () {
+      promptsBusy = false;
+      promptList = [];
+      drawPrompts();
+    });
+  }
+
+  function visiblePrompts() {
+    var query = String(promptQuery || '').replace(/^\s+|\s+$/g, '');
+    return promptList.filter(function (item) {
+      if (promptFilter === 'favorites') {
+        if (!item.favorite) return false;
+      } else if (promptFilter !== 'all' && item.category !== promptFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return promptMatches(query, item.title) || promptMatches(query, item.text);
+    });
+  }
+
+  function drawPrompts() {
+    if (!els.promptsList) return;
+    var ready = promptsReady();
+    if (els.promptsOpenBtn) els.promptsOpenBtn.disabled = !ready;
+    if (els.promptsNew) els.promptsNew.disabled = !ready;
+    if (els.promptsSearch) els.promptsSearch.disabled = !ready;
+    var note = '';
+    if (!ready) note = S('promptsUnavailable');
+    else if (storeMode !== 'idb') note = S('promptsMemory');
+    els.promptsNote.textContent = note;
+    els.promptsNote.hidden = !note;
+    drawPromptChips();
+    els.promptsList.textContent = '';
+    var list = ready ? visiblePrompts() : [];
+    var message = '';
+    if (ready && !promptList.length) message = S('promptsEmpty');
+    else if (ready && !list.length) message = S('promptsNoMatch');
+    els.promptsEmpty.textContent = message;
+    els.promptsEmpty.hidden = !message;
+    for (var i = 0; i < list.length; i++) els.promptsList.appendChild(renderPromptItem(list[i]));
+    drawPromptConfirm();
+  }
+
+  function drawPromptChips() {
+    if (!els.promptsFilters) return;
+    els.promptsFilters.textContent = '';
+    appendPromptChip('all', S('promptAll'));
+    appendPromptChip('favorites', S('promptFavorites'));
+    for (var i = 0; i < PROMPT_CATEGORIES.length; i++) {
+      appendPromptChip(PROMPT_CATEGORIES[i].id, S(PROMPT_CATEGORIES[i].key));
+    }
+  }
+
+  function appendPromptChip(value, label) {
+    var chip = doc.createElement('button');
+    chip.type = 'button';
+    chip.className = 'void-intelligence__prompts-chip';
+    chip.setAttribute('data-filter', value);
+    chip.setAttribute('aria-pressed', promptFilter === value ? 'true' : 'false');
+    chip.disabled = !promptsReady();
+    chip.textContent = label;
+    chip.addEventListener('click', function () {
+      promptFilter = value;
+      drawPrompts();
+    });
+    els.promptsFilters.appendChild(chip);
+  }
+
+  function drawPromptConfirm() {
+    if (!els.promptsConfirm) return;
+    if (!pendingPromptDelete || !promptsReady()) {
+      els.promptsConfirm.hidden = true;
+      return;
+    }
+    els.promptsConfirmText.textContent = fill(
+      S('promptDeleteConfirm'),
+      pendingPromptDelete.title || S('promptUntitled')
+    );
+    els.promptsConfirm.hidden = false;
+  }
+
+  function renderPromptItem(item) {
+    var title = item.title || S('promptUntitled');
+    var li = doc.createElement('li');
+    li.className = 'void-intelligence__prompts-item';
+    li.setAttribute('data-id', item.id);
+    if (item.favorite) li.setAttribute('data-favorite', 'true');
+
+    var main = doc.createElement('div');
+    main.className = 'void-intelligence__prompts-main';
+
+    var star = doc.createElement('button');
+    star.type = 'button';
+    star.className = 'void-intelligence__prompts-star';
+    star.setAttribute('aria-pressed', item.favorite ? 'true' : 'false');
+    star.setAttribute('title', item.favorite ? S('promptUnstar') : S('promptStar'));
+    star.setAttribute('aria-label', (item.favorite ? S('promptUnstar') : S('promptStar')) + ': ' + title);
+    star.textContent = item.favorite ? '\u2605' : '\u2606';
+    star.addEventListener('click', function () { togglePromptFavorite(item); });
+
+    var body = doc.createElement('div');
+    body.className = 'void-intelligence__prompts-body';
+    var name = doc.createElement('span');
+    name.className = 'void-intelligence__prompts-item-title';
+    name.setAttribute('dir', 'auto');
+    name.textContent = title;
+    var meta = doc.createElement('span');
+    meta.className = 'void-intelligence__prompts-meta';
+    var cat = doc.createElement('span');
+    cat.className = 'void-intelligence__prompts-cat';
+    cat.textContent = promptCategoryLabel(item.category);
+    var when = doc.createElement('span');
+    when.className = 'void-intelligence__prompts-time';
+    when.textContent = fmtWhen(item.updatedAt || item.createdAt);
+    meta.appendChild(cat);
+    meta.appendChild(when);
+    /* The full text lives in the record, not in the row: a long body is clipped by CSS, and
+       the preview slice keeps the list light even at the 300-prompt ceiling. */
+    var preview = item.text.length > 400 ? item.text.slice(0, 400) + '\u2026' : item.text;
+    var text = doc.createElement('p');
+    text.className = 'void-intelligence__prompts-preview';
+    text.setAttribute('dir', 'auto');
+    text.textContent = preview;
+    body.appendChild(name);
+    body.appendChild(meta);
+    body.appendChild(text);
+    main.appendChild(star);
+    main.appendChild(body);
+
+    var actions = doc.createElement('div');
+    actions.className = 'void-intelligence__prompts-actions';
+    var use = doc.createElement('button');
+    use.type = 'button';
+    use.className = 'void-intelligence__prompts-use';
+    use.textContent = S('promptUse');
+    use.setAttribute('aria-label', fill(S('promptUseLabel'), title));
+    use.addEventListener('click', function () { insertPrompt(item); });
+    var copy = doc.createElement('button');
+    copy.type = 'button';
+    copy.className = 'void-intelligence__prompts-copy';
+    copy.textContent = S('promptCopy');
+    copy.setAttribute('aria-label', S('promptCopy') + ': ' + title);
+    copy.addEventListener('click', function () { copyPrompt(item, copy); });
+    var edit = doc.createElement('button');
+    edit.type = 'button';
+    edit.className = 'void-intelligence__prompts-edit';
+    edit.setAttribute('title', S('promptEdit'));
+    edit.setAttribute('aria-label', S('promptEdit') + ': ' + title);
+    edit.textContent = '\u270E';
+    edit.addEventListener('click', function () { startPromptForm(item); });
+    var remove = doc.createElement('button');
+    remove.type = 'button';
+    remove.className = 'void-intelligence__prompts-remove';
+    remove.setAttribute('title', S('promptRemove'));
+    remove.setAttribute('aria-label', S('promptRemove') + ': ' + title);
+    remove.textContent = '\u00D7';
+    remove.addEventListener('click', function () {
+      pendingPromptDelete = { id: item.id, title: title };
+      drawPrompts();
+      focusSoft(els.promptsConfirmDelete);
+    });
+    actions.appendChild(use);
+    actions.appendChild(copy);
+    actions.appendChild(edit);
+    actions.appendChild(remove);
+
+    li.appendChild(main);
+    li.appendChild(actions);
+    return li;
+  }
+
+  function drawCategoryOptions(selected) {
+    if (!els.promptsCategory) return;
+    var keep = selected || els.promptsCategory.value || 'general';
+    els.promptsCategory.textContent = '';
+    for (var i = 0; i < PROMPT_CATEGORIES.length; i++) {
+      var option = doc.createElement('option');
+      option.value = PROMPT_CATEGORIES[i].id;
+      option.textContent = S(PROMPT_CATEGORIES[i].key);
+      els.promptsCategory.appendChild(option);
+    }
+    els.promptsCategory.value = keep;
+    if (els.promptsCategory.value !== keep) els.promptsCategory.value = 'general';
+  }
+
+  function startPromptForm(record) {
+    if (!promptsReady() || !els.promptsForm) return;
+    pendingPromptDelete = null;
+    if (els.promptsConfirm) els.promptsConfirm.hidden = true;
+    promptFormOpen = true;
+    promptEditingId = record ? record.id : '';
+    els.promptsSection.classList.add('is-editing');
+    els.promptsForm.hidden = false;
+    els.promptsNew.hidden = true;
+    els.promptsTitle.textContent = S(record ? 'promptFormEdit' : 'promptFormNew');
+    els.promptsName.value = record ? record.title : '';
+    els.promptsText.value = record ? record.text : '';
+    drawCategoryOptions(record ? record.category : 'general');
+    els.promptsFormNote.textContent = '';
+    els.promptsFormNote.hidden = true;
+    els.promptsFormSave.disabled = false;
+    focusSoft(els.promptsName);
+  }
+
+  function closePromptForm() {
+    if (!promptFormOpen) return;
+    promptFormOpen = false;
+    promptEditingId = '';
+    els.promptsSection.classList.remove('is-editing');
+    els.promptsForm.hidden = true;
+    els.promptsNew.hidden = false;
+    els.promptsTitle.textContent = S('prompts');
+    els.promptsFormNote.textContent = '';
+    els.promptsFormNote.hidden = true;
+    focusSoft(els.promptsSearch);
+  }
+
+  function showPromptFormNote(text) {
+    els.promptsFormNote.textContent = text;
+    els.promptsFormNote.hidden = !text;
+  }
+
+  function savePromptForm() {
+    if (!promptsReady() || !promptFormOpen) return;
+    var title = String(els.promptsName.value || '').replace(/^\s+|\s+$/g, '').slice(0, 80);
+    var body = String(els.promptsText.value || '').replace(/\r\n?/g, '\n');
+    if (!title || !body.replace(/\s/g, '')) {
+      showPromptFormNote(S('promptRequired'));
+      focusSoft(title ? els.promptsText : els.promptsName);
+      return;
+    }
+    var category = els.promptsCategory.value || 'general';
+    var editing = promptEditingId;
+    var pending = editing
+      ? store.updatePrompt(editing, { title: title, text: body, category: category })
+      : store.createPrompt({ title: title, text: body, category: category });
+    els.promptsFormSave.disabled = true;
+    pending.then(function (res) {
+      els.promptsFormSave.disabled = false;
+      if (!res || !res.ok) {
+        var reason = res && res.error === 'prompt_limit' ? S('promptLimit')
+          : res && res.error === 'invalid_prompt' ? S('promptRequired')
+          : S('promptSaveFailed');
+        showPromptFormNote(reason);
+        return;
+      }
+      closePromptForm();
+      loadPrompts();
+    }, function () {
+      els.promptsFormSave.disabled = false;
+      showPromptFormNote(S('promptSaveFailed'));
+    });
+  }
+
+  function togglePromptFavorite(item) {
+    if (!promptsReady() || promptsBusy) return;
+    promptsBusy = true;
+    store.updatePrompt(item.id, { favorite: !item.favorite }).then(function (res) {
+      promptsBusy = false;
+      if (res && res.ok) loadPrompts();
+      else drawPrompts();
+    }, function () {
+      promptsBusy = false;
+      drawPrompts();
+    });
+  }
+
+  function copyPrompt(item, button) {
+    copyText(item.text).then(function (ok) {
+      button.textContent = ok ? S('promptCopied') : S('promptCopyFailed');
+      setTimeout(function () { button.textContent = S('promptCopy'); }, 1600);
+    });
+  }
+
+  /* Insertion is a composer edit, never a send: the text lands at the caret, the view closes,
+     and the visitor's own Send (or Enter) remains the only way anything leaves the page. */
+  function insertPrompt(item) {
+    var el = els.input;
+    if (!el) return;
+    var value = String(el.value || '');
+    var start = typeof el.selectionStart === 'number' ? el.selectionStart : value.length;
+    var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+    if (start > value.length) start = value.length;
+    if (end > value.length) end = start;
+    var next = value.slice(0, start) + item.text + value.slice(end);
+    var trimmed = next.length > LIMITS.maxChars;
+    if (trimmed) next = next.slice(0, LIMITS.maxChars);
+    el.value = next;
+    var caret = Math.min(next.length, start + item.text.length);
+    closePromptsView(false);
+    try { el.setSelectionRange(caret, caret); } catch (e) {}
+    if (retryText) { retryText = ''; labelSend(); }
+    grow();
+    count();
+    composing = true;
+    syncPresence();
+    focusSoft(el);
+    if (trimmed) showNotice(S('promptTrimmed'), false);
+  }
+
+  function runPromptDelete() {
+    if (!pendingPromptDelete || !promptsReady()) return;
+    var job = pendingPromptDelete;
+    pendingPromptDelete = null;
+    if (els.promptsConfirm) els.promptsConfirm.hidden = true;
+    promptsBusy = true;
+    store.deletePrompt(job.id).then(function () {
+      promptsBusy = false;
+      loadPrompts();
+    }, function () {
+      promptsBusy = false;
+      drawPrompts();
+    });
+  }
+
+  function paintPromptsText() {
+    if (!els.promptsSection) return;
+    els.promptsOpenBtn.setAttribute('aria-label', S('prompts'));
+    els.promptsOpenBtn.setAttribute('title', S('prompts'));
+    els.promptsOpenBtn.disabled = !promptsReady();
+    els.promptsBack.setAttribute('aria-label', S('promptsBack'));
+    els.promptsBack.setAttribute('title', S('promptsBack'));
+    els.promptsTitle.textContent = promptFormOpen
+      ? S(promptEditingId ? 'promptFormEdit' : 'promptFormNew')
+      : S('prompts');
+    els.promptsNew.textContent = S('promptsNew');
+    els.promptsNew.setAttribute('title', S('promptsNew'));
+    els.promptsSearch.setAttribute('placeholder', S('promptsSearchPlaceholder'));
+    els.promptsSearch.setAttribute('aria-label', S('promptsSearch'));
+    els.promptsFilters.setAttribute('aria-label', S('promptsFilterLabel'));
+    els.promptsName.setAttribute('placeholder', S('promptTitle'));
+    els.promptsText.setAttribute('placeholder', S('promptText'));
+    els.promptsNameLabel.textContent = S('promptTitle');
+    els.promptsCategoryLabel.textContent = S('promptCategory');
+    els.promptsTextLabel.textContent = S('promptText');
+    els.promptsCancel.textContent = S('promptCancel');
+    els.promptsConfirmDelete.textContent = S('promptDelete');
+    els.promptsFormCancel.textContent = S('promptCancel');
+    els.promptsFormSave.textContent = S('promptSave');
+    drawCategoryOptions(els.promptsCategory.value || 'general');
+    if (promptsOpen) drawPrompts();
+  }
+
+  /* ---------------------------------------------------------------- */
   /* conversation                                                     */
   /* ---------------------------------------------------------------- */
 
@@ -1725,6 +2302,34 @@
     focusSoft(els.historyConfirmDelete);
   });
 
+  if (els.promptsOpenBtn) {
+    els.promptsOpenBtn.addEventListener('click', function () {
+      if (!promptsReady()) return;
+      if (promptsOpen) closePromptsView();
+      else openPromptsView();
+    });
+    els.promptsBack.addEventListener('click', function () { closePromptsView(); });
+    els.promptsNew.addEventListener('click', function () { startPromptForm(null); });
+    els.promptsSearch.addEventListener('input', function () {
+      promptQuery = els.promptsSearch.value || '';
+      drawPrompts();
+    });
+    els.promptsCancel.addEventListener('click', function () {
+      pendingPromptDelete = null;
+      drawPrompts();
+      focusSoft(els.promptsList);
+    });
+    els.promptsConfirmDelete.addEventListener('click', runPromptDelete);
+    els.promptsFormCancel.addEventListener('click', closePromptForm);
+    els.promptsFormSave.addEventListener('click', savePromptForm);
+    els.promptsName.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); savePromptForm(); }
+    });
+    els.promptsText.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); savePromptForm(); }
+    });
+  }
+
   /* ---------------------------------------------------------------- */
   /* keyboard: while this panel is open the player's shortcuts stop   */
   /* ---------------------------------------------------------------- */
@@ -1745,6 +2350,19 @@
         return;
       }
       if (historyOpen) { closeHistoryView(); return; }
+      /* Same layering in the prompt library: the delete question, then the form, then the
+         view itself, then the window. */
+      if (promptsOpen) {
+        if (pendingPromptDelete) {
+          pendingPromptDelete = null;
+          drawPrompts();
+          focusSoft(els.promptsList);
+          return;
+        }
+        if (promptFormOpen) { closePromptForm(); return; }
+        closePromptsView();
+        return;
+      }
       close();
       return;
     }

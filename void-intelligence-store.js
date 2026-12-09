@@ -1,9 +1,24 @@
-/* Void — Intelligence local conversation store.
+/* Void — Intelligence local store (conversations + prompt library).
  *
- * A device-local history for the Intelligence panel. Nothing here talks to a
- * network, and nothing here is shared between devices or origins: every byte
- * lives in this browser's IndexedDB database `void-intelligence-local`, on the
- * origin that served the page. Two origins are two histories, by design.
+ * A device-local history and prompt library for the Intelligence panel. Nothing
+ * here talks to a network, and nothing here is shared between devices or
+ * origins: every byte lives in this browser's IndexedDB database
+ * `void-intelligence-local`, on the origin that served the page. Two origins
+ * are two histories, by design.
+ *
+ * Schema (version 2):
+ *   conversations  keyPath id, index updatedAt
+ *   messages       keyPath id, index byConversationSeq + conversationId
+ *   preferences    keyPath key (only activeConversationId)
+ *   prompts        keyPath id, index updatedAt
+ *
+ * The prompts record model is intentionally small so a future, explicitly
+ * approved manual import/export can read and write it without a redesign:
+ *   { id, title, text, category, favorite, createdAt, updatedAt }
+ * `category` is a short lowercase identifier ('music', 'writing', …) chosen by
+ * the panel; `favorite` is a boolean. Version 1 databases are upgraded in
+ * place: the three conversation stores are never recreated or cleared, and the
+ * prompts store is added on the same upgrade transaction.
  *
  * The store is deliberately independent of void-intelligence.js. It exposes a
  * small, explicit surface and knows nothing about the panel, its transport or
@@ -27,16 +42,22 @@
   'use strict';
 
   var DB_NAME = 'void-intelligence-local';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var STORE_CONVERSATIONS = 'conversations';
   var STORE_MESSAGES = 'messages';
   var STORE_PREFERENCES = 'preferences';
+  var STORE_PROMPTS = 'prompts';
 
   var MAX_CONVERSATIONS = 50;
   var MAX_MESSAGES = 200;
   var MAX_MESSAGE_CHARS = 8000;
   var MAX_TITLE_CHARS = 80;
   var MAX_RECOMMENDATIONS = 6;
+  var MAX_PROMPTS = 300;
+  var MAX_PROMPT_TITLE_CHARS = 80;
+  var MAX_PROMPT_TEXT_CHARS = 8000;
+  var MAX_CATEGORY_CHARS = 40;
+  var DEFAULT_CATEGORY = 'general';
   var OPEN_TIMEOUT_MS = 5000;
   var ACTIVE_KEY = 'activeConversationId';
   var SEQ_MAX = 9007199254740991;
@@ -134,6 +155,27 @@
     return flat.length > 60 ? flat.slice(0, 60) : flat;
   }
 
+  /* A category is a short identifier, never a display label: the panel owns the
+     translation, the record keeps a stable value an import can round-trip. */
+  function cleanCategory(value) {
+    var category = asText(value, MAX_CATEGORY_CHARS).toLowerCase();
+    return /^[a-z0-9_-]+$/.test(category) ? category : DEFAULT_CATEGORY;
+  }
+
+  /* Reads are normalised too, so a hand-edited or half-written record can never
+     hand the panel a number where it expects text or a truthy string where it
+     expects a boolean. */
+  function normalizePrompt(record) {
+    record.id = String(record.id || '');
+    record.title = asText(record.title, MAX_PROMPT_TITLE_CHARS);
+    record.text = typeof record.text === 'string' ? record.text.replace(/\r\n?/g, '\n') : '';
+    record.category = cleanCategory(record.category);
+    record.favorite = record.favorite === true;
+    record.createdAt = asUint(record.createdAt);
+    record.updatedAt = asUint(record.updatedAt);
+    return record;
+  }
+
   function byUpdatedDesc(a, b) {
     if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
@@ -212,6 +254,20 @@
         delete memory.messages[id];
         return Promise.resolve();
       },
+      listPrompts: function () {
+        return Promise.resolve(records(memory.prompts));
+      },
+      getPrompt: function (id) {
+        return Promise.resolve(memory.prompts[id] ? cloneRecord(memory.prompts[id]) : null);
+      },
+      putPrompt: function (record) {
+        memory.prompts[record.id] = cloneRecord(record);
+        return Promise.resolve();
+      },
+      deletePrompt: function (id) {
+        delete memory.prompts[id];
+        return Promise.resolve();
+      },
       getActive: function () {
         return Promise.resolve(memory.active || '');
       },
@@ -270,6 +326,14 @@
       deleteMessage: function (id) {
         return requestPromise(storeOf(STORE_MESSAGES).delete(id)).then(noop);
       },
+      listPrompts: function () { return requestPromise(storeOf(STORE_PROMPTS).getAll()); },
+      getPrompt: function (id) { return requestPromise(storeOf(STORE_PROMPTS).get(id)); },
+      putPrompt: function (record) {
+        return requestPromise(storeOf(STORE_PROMPTS).put(cloneRecord(record))).then(noop);
+      },
+      deletePrompt: function (id) {
+        return requestPromise(storeOf(STORE_PROMPTS).delete(id)).then(noop);
+      },
       getActive: function () {
         return requestPromise(storeOf(STORE_PREFERENCES).get(ACTIVE_KEY)).then(function (record) {
           return record && typeof record.value === 'string' ? record.value : '';
@@ -295,7 +359,7 @@
     var keyRange = options.keyRange !== undefined ? options.keyRange : (global.IDBKeyRange || null);
     var clock = typeof options.now === 'function' ? options.now : function () { return Date.now(); };
     var openTimeoutMs = asUint(options.openTimeoutMs) || OPEN_TIMEOUT_MS;
-    var memory = { conversations: {}, messages: {}, active: '' };
+    var memory = { conversations: {}, messages: {}, prompts: {}, active: '' };
     var mode = 'unknown';
     var db = null;
     var opening = null;
@@ -321,6 +385,13 @@
       }
       if (!database.objectStoreNames.contains(STORE_PREFERENCES)) {
         database.createObjectStore(STORE_PREFERENCES, { keyPath: 'key' });
+      }
+      /* Added in version 2. A version 1 database keeps its three conversation
+         stores untouched: this only creates the one store that is missing, on
+         the same upgrade transaction. */
+      if (!database.objectStoreNames.contains(STORE_PROMPTS)) {
+        var prompts = database.createObjectStore(STORE_PROMPTS, { keyPath: 'id' });
+        prompts.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     }
 
@@ -694,6 +765,107 @@
       });
     }
 
+    /* ---------------- prompt library ----------------
+       A prompt is written whole on create and patched field by field on update.
+       Unknown keys are ignored, so nothing a caller passes can become a stored
+       column the model or the panel does not know about. */
+
+    function listPrompts() {
+      return read([STORE_PROMPTS], function (tx) {
+        return tx.listPrompts().then(function (records) {
+          records.forEach(normalizePrompt);
+          return records.sort(byUpdatedDesc);
+        });
+      }, []);
+    }
+
+    function getPrompt(promptId) {
+      var id = asText(promptId, 96);
+      if (!id) return Promise.resolve(null);
+      return read([STORE_PROMPTS], function (tx) {
+        return tx.getPrompt(id).then(function (record) {
+          return record ? normalizePrompt(record) : null;
+        });
+      }, null);
+    }
+
+    function createPrompt(attributes) {
+      var source = attributes && typeof attributes === 'object' ? attributes : {};
+      var title = asText(source.title, MAX_PROMPT_TITLE_CHARS);
+      var text = asText(source.text, 0);
+      if (!title || !text) return Promise.resolve({ ok: false, error: 'invalid_prompt' });
+      if (text.length > MAX_PROMPT_TEXT_CHARS) return Promise.resolve({ ok: false, error: 'prompt_too_long' });
+
+      return write([STORE_PROMPTS], function (tx) {
+        return tx.listPrompts().then(function (records) {
+          if (records.length >= MAX_PROMPTS) {
+            /* Same rule as conversations: a new prompt never evicts an old one. */
+            return { ok: false, error: 'prompt_limit' };
+          }
+          var at = clock();
+          var prompt = {
+            id: newId('p', clock),
+            title: title,
+            text: text,
+            category: cleanCategory(source.category),
+            favorite: source.favorite === true,
+            createdAt: at,
+            updatedAt: at
+          };
+          return tx.putPrompt(prompt).then(function () {
+            return { ok: true, prompt: cloneRecord(prompt) };
+          });
+        });
+      });
+    }
+
+    function updatePrompt(promptId, patch) {
+      var id = asText(promptId, 96);
+      var changes = patch && typeof patch === 'object' ? patch : {};
+      if (!id) return Promise.resolve({ ok: false, error: 'prompt_not_found' });
+
+      var nextTitle = null;
+      var nextText = null;
+      if (changes.title !== undefined) {
+        nextTitle = asText(changes.title, MAX_PROMPT_TITLE_CHARS);
+        if (!nextTitle) return Promise.resolve({ ok: false, error: 'invalid_title' });
+      }
+      if (changes.text !== undefined) {
+        nextText = asText(changes.text, 0);
+        if (!nextText) return Promise.resolve({ ok: false, error: 'invalid_text' });
+        if (nextText.length > MAX_PROMPT_TEXT_CHARS) return Promise.resolve({ ok: false, error: 'prompt_too_long' });
+      }
+
+      return write([STORE_PROMPTS], function (tx) {
+        return tx.getPrompt(id).then(function (record) {
+          if (!record) return { ok: false, error: 'prompt_not_found' };
+          normalizePrompt(record);
+          if (nextTitle !== null) record.title = nextTitle;
+          if (nextText !== null) record.text = nextText;
+          if (changes.category !== undefined) record.category = cleanCategory(changes.category);
+          if (changes.favorite !== undefined) record.favorite = changes.favorite === true;
+          record.updatedAt = clock();
+          return tx.putPrompt(record).then(function () {
+            return { ok: true, prompt: cloneRecord(record) };
+          });
+        });
+      });
+    }
+
+    function deletePrompt(promptId) {
+      var id = asText(promptId, 96);
+      if (!id) return Promise.resolve({ ok: false, error: 'prompt_not_found' });
+
+      return write([STORE_PROMPTS], function (tx) {
+        return tx.getPrompt(id).then(function (record) {
+          if (!record) return { ok: true, deleted: false };
+          return tx.deletePrompt(id).then(function () {
+            return { ok: true, deleted: true };
+          });
+        });
+      });
+    }
+
     return {
       open: function () { return open().then(function (value) { return { ok: true, mode: value }; }); },
       mode: function () { return mode; },
@@ -707,8 +879,13 @@
       deleteAllConversations: deleteAllConversations,
       getActiveConversationId: getActiveConversationId,
       setActiveConversationId: setActiveConversationId,
+      listPrompts: listPrompts,
+      getPrompt: getPrompt,
+      createPrompt: createPrompt,
+      updatePrompt: updatePrompt,
+      deletePrompt: deletePrompt,
       limits: function () {
-        return { conversations: MAX_CONVERSATIONS, messages: MAX_MESSAGES };
+        return { conversations: MAX_CONVERSATIONS, messages: MAX_MESSAGES, prompts: MAX_PROMPTS };
       }
     };
   }
