@@ -52,6 +52,12 @@
       hint: 'Explore music. Create something new.',
       placeholder: 'Describe a mood, a song, a line that is not landing…',
       send: 'Send',
+      stop: 'Stop',
+      stopped: 'Stopped.',
+      edit: 'Edit',
+      editLabel: 'Edit your last message',
+      draftClear: 'Clear',
+      draftClearLabel: 'Clear the message',
       thinking: 'Thinking…',
       verifying: 'Confirming you are human…',
       close: 'Close',
@@ -196,6 +202,12 @@
       hint: 'موسیقی را کشف کن. چیزی تازه بساز.',
       placeholder: 'یک حال‌وهوا، یک آهنگ، یا بندی که نمی‌نشیند را بنویس…',
       send: 'بفرست',
+      stop: 'توقف',
+      stopped: 'متوقف شد.',
+      edit: 'ویرایش',
+      editLabel: 'ویرایش آخرین پیام شما',
+      draftClear: 'پاک کردن',
+      draftClearLabel: 'پاک کردن متن پیام',
       thinking: 'دارد فکر می‌کند…',
       verifying: 'در حال تأیید انسانی بودن…',
       close: 'بستن',
@@ -349,6 +361,7 @@
     input: dialog.querySelector('.void-intelligence__input'),
     counter: dialog.querySelector('.void-intelligence__count'),
     send: dialog.querySelector('.void-intelligence__send'),
+    draftClear: dialog.querySelector('.void-intelligence__draft-clear'),
     clear: dialog.querySelector('.void-intelligence__clear'),
     closer: dialog.querySelector('.void-intelligence__close'),
     notice: dialog.querySelector('.void-intelligence__notice'),
@@ -450,6 +463,15 @@
   var challengeTimer = null;
   var widgetId = '';
   var busy = false;
+  /* One turn at a time. `runSeq` invalidates every callback that belongs to a stopped or
+     superseded request, and `activeCall` is the one AbortController Stop can reach. */
+  var runSeq = 0;
+  var activeCall = null;
+  /* When the current turn began; a click in the first moments is the tail of the Send
+     double click rather than a request to stop. */
+  var busySince = 0;
+  /* Set while the newest prompt is loaded back into the composer for an in-place rewrite. */
+  var editState = null;
   var turnId = 0;
   var retryText = '';
   var queuedText = '';
@@ -851,6 +873,11 @@
     els.closer.setAttribute('aria-label', S('close'));
     els.closer.setAttribute('title', S('close'));
     els.noticeRetry.textContent = S('retry');
+    if (els.draftClear) {
+      els.draftClear.textContent = S('draftClear');
+      els.draftClear.setAttribute('aria-label', S('draftClearLabel'));
+      els.draftClear.setAttribute('title', S('draftClearLabel'));
+    }
     paintHistoryText();
     paintPromptsText();
     paintManageText();
@@ -860,8 +887,12 @@
     applyTrigger();
   }
 
+  /* While a reply travels the same button in the same place becomes Stop; nothing else in the
+     composer moves, so the control does not jump under the pointer. */
   function labelSend() {
-    els.send.textContent = retryText ? S('retry') : S('send');
+    els.send.textContent = busy ? S('stop') : (retryText ? S('retry') : S('send'));
+    if (busy) els.send.setAttribute('data-action', 'stop');
+    else els.send.removeAttribute('data-action');
   }
 
   function applyTrigger() {
@@ -908,7 +939,10 @@
       return;
     }
     els.input.disabled = false;
-    els.send.disabled = busy;
+    /* Busy means Stop, and Stop must be reachable: reopening the window mid-answer keeps the
+       control live instead of freezing it disabled. */
+    els.send.disabled = false;
+    labelSend();
     showNotice('', false);
     ensureReady();
     focusSoft(els.input);
@@ -1238,14 +1272,30 @@
     var follow = forceEnd === true || atEnd();
     els.log.textContent = '';
     var hasTurns = history.length > 0;
+    var editable = editCandidate();
     els.empty.hidden = hasTurns;
     history.slice(-LIMITS.renderMax).forEach(function (turn) {
-      els.log.appendChild(renderTurn(turn));
+      els.log.appendChild(renderTurn(turn, !!editable && turn === editable.question));
     });
     if (follow) scrollToEnd();
   }
 
-  function renderTurn(turn) {
+  /* Only the newest question is editable, and only while the answer that belongs to it is the
+     final turn: the store rewrites exactly that last pair, so nothing older can shift. */
+  function editCandidate() {
+    if (busy || !history.length) return null;
+    var index = history.length - 1;
+    while (index >= 0 && history[index].role !== 'user') index--;
+    if (index < 0) return null;
+    var question = history[index];
+    if (!question.text) return null;
+    var after = history.length - 1 - index;
+    if (after > 1) return null;
+    if (after === 1 && history[index + 1].role !== 'assistant') return null;
+    return { question: question, reply: after === 1 ? history[index + 1] : null, index: index };
+  }
+
+  function renderTurn(turn, canEdit) {
     var wrap = doc.createElement('div');
     wrap.className = 'void-intelligence__turn void-intelligence__turn--' + turn.role;
     if (turn.state === 'pending') wrap.className += ' void-intelligence__turn--pending';
@@ -1262,7 +1312,7 @@
        render — which also keeps it correct across a language switch. */
     var text = turn.text || '';
     if (turn.state === 'failed') {
-      if (turn.interrupted) text = S('interrupted');
+      if (turn.interrupted) text = turn.text || (turn.stoppedManually ? S('stopped') : S('interrupted'));
       else if (turn.errorCode) text = describeError(turn.errorCode, turn.errorData || {});
     }
     body.textContent = text;
@@ -1274,6 +1324,23 @@
       body.appendChild(dots);
     }
     wrap.appendChild(body);
+    /* A stopped answer keeps whatever had arrived and gets a quiet marker under it; a reply
+       cut off by a closed page keeps the longer sentence it always had. */
+    if (turn.state === 'failed' && turn.interrupted && turn.stoppedManually && turn.text) {
+      var stopped = doc.createElement('span');
+      stopped.className = 'void-intelligence__stopped';
+      stopped.textContent = S('stopped');
+      wrap.appendChild(stopped);
+    }
+    if (turn.role === 'user' && canEdit) {
+      var edit = doc.createElement('button');
+      edit.type = 'button';
+      edit.className = 'void-intelligence__edit';
+      edit.textContent = S('edit');
+      edit.setAttribute('aria-label', S('editLabel'));
+      edit.addEventListener('click', beginEdit);
+      wrap.appendChild(edit);
+    }
     if (turn.role === 'assistant' && turn.recommendations && turn.recommendations.length) {
       wrap.appendChild(renderPicks(turn.recommendations));
     }
@@ -1369,6 +1436,10 @@
     if (!global.fetch) return Promise.resolve({ network: true });
     var controller = typeof global.AbortController === 'function' ? new global.AbortController() : null;
     var timer = null;
+    /* The newest call is the one Stop can reach. Its own controller is always the one that
+       gets aborted, so a timeout or a stop can never cancel the call that replaced it. */
+    var call = { controller: controller, aborted: false };
+    activeCall = call;
     var headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
     return new Promise(function (resolve) {
@@ -1389,9 +1460,12 @@
           return { status: res.status, data: data || {} };
         });
       }).then(resolve, function (err) {
-        resolve({ network: true, timeout: !!(err && err.name === 'AbortError') });
+        var aborted = !!(err && err.name === 'AbortError');
+        /* A stop is not a timeout: the turn reports itself as interrupted, never as slow. */
+        resolve({ network: true, timeout: aborted && !call.aborted, aborted: aborted && call.aborted });
       }).then(function () {
         if (timer) clearTimeout(timer);
+        if (activeCall === call) activeCall = null;
       });
     });
   }
@@ -1510,12 +1584,15 @@
      remint cannot mint a second record or a second update. */
   function persistReply(reply) {
     if (!storeReady() || !reply) return;
-    var stamp = reply.state + '|' + (reply.text || '') + '|' + (reply.errorCode || '');
+    var stamp = reply.state + '|' + (reply.text || '') + '|' + (reply.errorCode || '') + '|' + (reply.interrupted ? 'i' : '');
     if (reply.saved === stamp) return;
     reply.saved = stamp;
     var patch;
     if (reply.state === 'done') {
       patch = { status: 'done', text: reply.text, recommendations: reply.recommendations || [] };
+    } else if (reply.interrupted) {
+      /* The interrupted status already tells the next visit that no answer will arrive. */
+      patch = { status: 'interrupted' };
     } else {
       patch = { status: 'failed', errorCode: reply.errorCode || 'unknown' };
     }
@@ -1579,6 +1656,7 @@
   function loadConversation(conversationId) {
     return store.getMessages(conversationId).then(function (rows) {
       if (!rows) rows = [];
+      editState = null;
       history = rows.length ? turnsFromRows(rows) : [];
       renderLog(true);
       syncPresence();
@@ -1825,6 +1903,7 @@
       store.deleteAllConversations().then(function () {
         activeId = '';
         history = [];
+        editState = null;
         renderLog();
         syncPresence();
         settle();
@@ -1835,6 +1914,7 @@
       if (job.id === activeId) {
         activeId = '';
         history = [];
+        editState = null;
         renderLog();
         syncPresence();
       }
@@ -1847,6 +1927,12 @@
     retryText = '';
     queuedText = '';
     composing = false;
+    /* A new conversation abandons the draft, not the saved history: the composer empties and
+       shrinks, an in-progress edit is dropped, and nothing is sent on the visitor's behalf. */
+    editState = null;
+    els.input.value = '';
+    compactComposer();
+    count();
     /* New conversation is not a delete: every stored conversation stays, this page simply
        stops pointing at one and the next send lazily writes a fresh record. */
     activeId = '';
@@ -2694,6 +2780,15 @@
   function count() {
     var left = LIMITS.maxChars - els.input.value.length;
     els.counter.textContent = left < 200 ? String(Math.max(0, left)) : '';
+    syncDraftClear();
+  }
+
+  /* Clear belongs to the draft only: it disappears the moment there is nothing to remove. */
+  function syncDraftClear() {
+    if (!els.draftClear) return;
+    var empty = !els.input.value;
+    els.draftClear.hidden = empty;
+    els.draftClear.disabled = empty;
   }
 
   function lastUserText() {
@@ -2701,6 +2796,33 @@
       if (history[i].role === 'user') return history[i].text;
     }
     return '';
+  }
+
+  /* Loads the newest prompt back into the same field. It never sends: Send stays the only
+     action that leaves the page. */
+  function beginEdit() {
+    var target = editCandidate();
+    if (!target) return;
+    editState = target;
+    retryText = '';
+    labelSend();
+    els.input.value = target.question.text;
+    grow();
+    count();
+    composing = true;
+    showNotice('', false);
+    focusSoft(els.input);
+    try { els.input.setSelectionRange(els.input.value.length, els.input.value.length); } catch (e) {}
+    syncPresence();
+  }
+
+  /* The stored pair is rewritten in place; the in-memory turn is already the same objects. */
+  function replacePair(question, reply, text) {
+    if (!storeReady() || !question.recordId || !reply.recordId || !activeId) return;
+    reply.conversationId = activeId;
+    reply.saving = store.replaceTurnPair(activeId, question.recordId, reply.recordId, text).catch(function () {
+      return null;
+    });
   }
 
   function submit(text) {
@@ -2720,41 +2842,80 @@
     showNotice('', false);
     retryText = '';
     labelSend();
+
+    /* An active Edit rewrites the last pair instead of appending a new one. It is re-checked
+       here because the conversation may have moved since the prompt was loaded. */
+    var target = editState && editCandidate();
+    var question;
+    var reply;
+    if (target) {
+      question = target.question;
+      reply = target.reply;
+      if (!reply) {
+        reply = { role: 'assistant', text: '', state: 'pending', id: 'a' + (turnId++), recommendations: [], question: question };
+        history.push(reply);
+      }
+      question.text = body;
+      question.state = 'done';
+      delete question.interrupted;
+      reply.text = '';
+      reply.state = 'pending';
+      reply.recommendations = [];
+      delete reply.errorCode;
+      delete reply.errorData;
+      delete reply.interrupted;
+      delete reply.stoppedManually;
+      delete reply.saved;
+      delete reply.sessionRetried;
+      delete reply.policyRetried;
+      reply.saving = null;
+    } else {
+      question = { role: 'user', text: body, state: 'done', id: 'u' + (turnId++) };
+      history.push(question);
+      reply = { role: 'assistant', text: '', state: 'pending', id: 'a' + (turnId++), recommendations: [], question: question };
+      history.push(reply);
+    }
+    editState = null;
+    var seq = ++runSeq;
+
     busy = true;
+    busySince = Date.now();
     composing = false;
-    els.send.disabled = true;
+    /* The same button becomes Stop, so it stays enabled; New Conversation waits. */
+    els.send.disabled = false;
     els.clear.disabled = true;
+    labelSend();
     syncPresence();
 
-    var question = { role: 'user', text: body, state: 'done', id: 'u' + (turnId++) };
-    history.push(question);
-    var reply = { role: 'assistant', text: '', state: 'pending', id: 'a' + (turnId++), recommendations: [], question: question };
-    history.push(reply);
     if (history.length > LIMITS.historyKeep) history = history.slice(-LIMITS.historyKeep);
     /* The pair is written immediately, so a reload mid-answer can recover the question and
        mark the answer interrupted instead of losing the exchange. */
-    savePair(question, reply, body);
+    if (target) replacePair(question, reply, body);
+    else savePair(question, reply, body);
     els.input.value = '';
     compactComposer();
     count();
     renderLog(true);
     setStatus(S('thinking'), 'pending');
-    run(reply);
+    run(reply, seq);
   }
 
-  function run(reply) {
+  function run(reply, seq) {
     var plan = payload();
     if (!plan) { finish(reply, S('unknown'), 'retry', 'unknown'); return; }
     var chain = sessionUsable() ? Promise.resolve({ ok: true }) : newSession();
     chain.then(function (gate) {
+      /* A stop or a newer send owns the panel now; this run must not touch it. */
+      if (seq !== runSeq) return;
       if (gate.refused) {
         if (gate.refused === 'challenge') { finish(reply, S('noTurnstile'), 'challenge', 'challenge_failed'); return; }
         if (gate.refused === 'network') { finish(reply, S('offline'), 'offline', 'network'); return; }
-        if (gate.refused === 'retry') { runAgain(reply, 'policy'); return; }
+        if (gate.refused === 'retry') { runAgain(reply, 'policy', seq); return; }
         finish(reply, S('unknown'), 'retry', 'unknown');
         return;
       }
       return post('/v1/complete', plan, session.token, LIMITS.requestMs).then(function (res) {
+        if (seq !== runSeq) return;
         if (res.network) {
           finish(reply, res.timeout ? S('timeout') : S('offline'), res.timeout ? 'retry' : 'offline',
             res.timeout ? 'timeout' : 'network');
@@ -2763,7 +2924,7 @@
         var code = res.data && res.data.error;
         if (res.status === 401 && code === 'token_expired') {
           session = { token: '', expiresAt: 0 };
-          runAgain(reply, 'session');
+          runAgain(reply, 'session', seq);
           return;
         }
         if (res.status === 401) session = { token: '', expiresAt: 0 };
@@ -2782,6 +2943,7 @@
         finish(reply, '', '');
       });
     }).catch(function () {
+      if (seq !== runSeq) return;
       finish(reply, S('unknown'), 'retry', 'unknown');
     });
   }
@@ -2791,11 +2953,11 @@
      asking for a human check — and sharing one flag between the two made that second cause
      surface as a failure the visitor did nothing to deserve. Neither cause can loop: each is
      allowed once, and a third refusal ends the turn with Try again. */
-  function runAgain(reply, cause) {
+  function runAgain(reply, cause, seq) {
     var key = cause === 'session' ? 'sessionRetried' : 'policyRetried';
     if (reply[key]) { finish(reply, S('unknown'), 'retry', 'unknown'); return; }
     reply[key] = true;
-    run(reply);
+    run(reply, seq);
   }
 
   function finish(reply, message, kind, code) {
@@ -2828,7 +2990,63 @@
     persistReply(reply);
   }
 
-  els.send.addEventListener('click', function () { submit(); });
+  /* Cancels the request in flight and ends its turn where it stands. The sequence bump makes
+     every late callback of this run a no-op, so nothing can append after a stop or overwrite a
+     conversation started afterwards. */
+  function stopTurn() {
+    if (!busy) return;
+    runSeq++;
+    var call = activeCall;
+    activeCall = null;
+    if (call) {
+      call.aborted = true;
+      try { if (call.controller) call.controller.abort(); } catch (e) {}
+    }
+    var reply = null;
+    var i;
+    for (i = history.length - 1; i >= 0; i--) {
+      if (history[i].role === 'assistant' && history[i].state === 'pending') { reply = history[i]; break; }
+    }
+    if (reply) {
+      reply.state = 'failed';
+      reply.interrupted = true;
+      reply.stoppedManually = true;
+      /* The unanswered question leaves the model context with its reply, exactly as a
+         refused turn does; the bubble itself stays readable. */
+      if (reply.question && reply.question.state === 'done') reply.question.state = 'failed';
+    }
+    busy = false;
+    composing = false;
+    els.clear.disabled = false;
+    els.send.disabled = !configured();
+    setStatus('', '');
+    showNotice('', false);
+    labelSend();
+    renderLog();
+    syncPresence();
+    focusSoft(els.input);
+    if (reply) persistReply(reply);
+  }
+
+  els.send.addEventListener('click', function () {
+    if (!busy) { submit(); return; }
+    /* A double click on Send must not turn into send-then-stop. A click inside the
+       double-click reach of the submission is ignored; a later, deliberate one stops. */
+    if (Date.now() - busySince < 250) return;
+    stopTurn();
+  });
+
+  if (els.draftClear) {
+    els.draftClear.addEventListener('click', function () {
+      if (!els.input.value) return;
+      els.input.value = '';
+      compactComposer();
+      count();
+      composing = false;
+      syncPresence();
+      focusSoft(els.input);
+    });
+  }
   /* Enter is a line break, never a send: the textarea keeps its native editing behavior —
      including Shift+Enter and the Enter that confirms an IME composition — and only the Send
      button submits. The keyboard's other shortcuts stay out of the typing area. */
@@ -3018,6 +3236,13 @@
     verificationProbe = null;
     retryText = '';
     queuedText = '';
+    editState = null;
+    runSeq++;
+    if (activeCall) {
+      activeCall.aborted = true;
+      try { if (activeCall.controller) activeCall.controller.abort(); } catch (e) {}
+      activeCall = null;
+    }
     Presence.stop();
   });
 
@@ -3046,7 +3271,7 @@
       return true;
     },
     history: function () { return history.slice(); },
-    clear: function () { history = []; renderLog(); },
+    clear: function () { history = []; editState = null; renderLog(); },
     base: function () { return CONFIG.base; }
   };
 })(typeof window !== 'undefined' ? window : globalThis, document);

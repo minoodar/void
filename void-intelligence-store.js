@@ -697,6 +697,55 @@
       });
     }
 
+    /* An edit resubmits the newest question and replaces the answer that belongs to it.
+       Only the final user+assistant pair qualifies, and both records are rewritten in one
+       transaction, so a conversation is never left with a new question beside an answer to
+       the old one. A title the visitor renamed is left alone. */
+    function replaceTurnPair(conversationId, questionId, replyId, userText) {
+      var conversationKey = asText(conversationId, 96);
+      var questionKey = asText(questionId, 96);
+      var replyKey = asText(replyId, 96);
+      var body = asText(userText, 0);
+      if (!conversationKey || !questionKey || !replyKey) return Promise.resolve({ ok: false, error: 'message_not_found' });
+      if (!body) return Promise.resolve({ ok: false, error: 'empty_message' });
+      if (body.length > MAX_MESSAGE_CHARS) return Promise.resolve({ ok: false, error: 'message_too_long' });
+
+      return write([STORE_CONVERSATIONS, STORE_MESSAGES], function (tx) {
+        return tx.getConversation(conversationKey).then(function (conversation) {
+          if (!conversation) return { ok: false, error: 'conversation_not_found' };
+          return tx.listMessages(conversationKey).then(function (records) {
+            var ordered = records.sort(bySequence);
+            var count = ordered.length;
+            if (count < 2) return { ok: false, error: 'message_not_found' };
+            var question = ordered[count - 2];
+            var reply = ordered[count - 1];
+            if (question.id !== questionKey || reply.id !== replyKey) return { ok: false, error: 'not_last_pair' };
+            if (question.role !== ROLE_USER || reply.role !== ROLE_ASSISTANT) {
+              return { ok: false, error: 'message_not_found' };
+            }
+
+            if (!conversation.title || conversation.title === deriveTitle(question.content)) {
+              conversation.title = deriveTitle(body);
+            }
+            question.content = body;
+            question.status = STATUS_DONE;
+            reply.content = '';
+            reply.status = STATUS_PENDING;
+            delete reply.recommendations;
+            delete reply.errorCode;
+            conversation.updatedAt = clock();
+
+            return tx.putMessage(question)
+              .then(function () { return tx.putMessage(reply); })
+              .then(function () { return tx.putConversation(conversation); })
+              .then(function () {
+                return { ok: true, conversation: conversation, user: question, assistant: reply };
+              });
+          });
+        });
+      });
+    }
+
     function renameConversation(conversationId, title) {
       var conversationKey = asText(conversationId, 96);
       var nextTitle = asText(title, MAX_TITLE_CHARS);
@@ -1271,6 +1320,7 @@
       createConversation: createConversation,
       appendTurnPair: appendTurnPair,
       updateAssistant: updateAssistant,
+      replaceTurnPair: replaceTurnPair,
       renameConversation: renameConversation,
       deleteConversation: deleteConversation,
       deleteAllConversations: deleteAllConversations,

@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209k">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261209l">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -1059,6 +1059,7 @@
                   placeholder="Describe a mood, a song, a line that is not landing…"></textarea>
         <div class="void-intelligence__actions">
           <span class="void-intelligence__count" aria-hidden="true"></span>
+          <button class="void-intelligence__draft-clear" type="button" hidden>Clear</button>
           <button class="void-intelligence__send" type="button">Send</button>
         </div>
       </div>
@@ -2045,8 +2046,8 @@
        (IndexedDB on this origin, no identifiers) and restored on the next visit; if that
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
-  <script src="void-intelligence-store.js?v=20261209h" defer></script>
-  <script src="void-intelligence.js?v=20261209k" defer></script>
+  <script src="void-intelligence-store.js?v=20261209i" defer></script>
+  <script src="void-intelligence.js?v=20261209m" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
