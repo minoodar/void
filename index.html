@@ -862,7 +862,7 @@
   <link rel="stylesheet" href="void-destinations.css?v=20261202a">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261209m">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261210a">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -953,7 +953,15 @@
           <canvas class="void-intelligence__presence-canvas"></canvas>
         </div>
         <div class="void-intelligence__titles">
-          <h2 id="void-intelligence-title" class="void-intelligence__title">Void Intelligence</h2>
+          <div class="void-intelligence__title-row">
+            <h2 id="void-intelligence-title" class="void-intelligence__title">Void Intelligence</h2>
+            <a class="void-intelligence__admin-entry" href="https://minoodar.github.io/void/?admin=true" target="_blank" rel="noopener noreferrer" aria-label="Open Void Admin in a new tab">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="2.4" />
+                <path d="M10 2.9v1.6M10 15.5v1.6M17.1 10h-1.6M4.5 10H2.9M15 5l-1.1 1.1M6.1 13.9 5 15M15 15l-1.1-1.1M6.1 6.1 5 5" />
+              </svg>
+            </a>
+          </div>
           <p class="void-intelligence__hint">Explore music. Create something new.</p>
         </div>
         <div class="void-intelligence__head-actions">
@@ -1121,15 +1129,6 @@
                 <button class="void-intelligence__manage-confirm-replace" type="button">Replace</button>
               </div>
             </div>
-          </section>
-          <section class="void-intelligence__manage-section void-intelligence__manage-admin">
-            <a class="void-intelligence__manage-admin-link" href="https://minoodar.github.io/void/?admin=true" target="_blank" rel="noopener noreferrer">
-              <svg class="void-intelligence__manage-admin-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <circle cx="10" cy="10" r="2.4" />
-                <path d="M10 2.9v1.6M10 15.5v1.6M17.1 10h-1.6M4.5 10H2.9M15 5l-1.1 1.1M6.1 13.9 5 15M15 15l-1.1-1.1M6.1 6.1 5 5" />
-              </svg>
-              <span class="void-intelligence__manage-admin-label">Void Admin</span>
-            </a>
           </section>
         </div>
       </div>
@@ -2056,7 +2055,7 @@
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
   <script src="void-intelligence-store.js?v=20261209i" defer></script>
-  <script src="void-intelligence.js?v=20261209m" defer></script>
+  <script src="void-intelligence.js?v=20261210a" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
