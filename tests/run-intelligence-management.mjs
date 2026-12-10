@@ -324,14 +324,28 @@ export default async function (ctx) {
       document.querySelector('.void-intelligence__manage').open === true &&
       document.querySelector('.void-intelligence__gear').getAttribute('aria-expanded') === 'true';`));
   say('B2 focus lands on the first section action', (await activeClass()).indexOf('manage-history') !== -1, await activeClass());
-  say('B3 the gateway carries the three sections and four actions', await evl(`
+  say('B3 the gateway carries the four sections and four actions', await evl(`
     var sections = document.querySelectorAll('.void-intelligence__manage-section');
     var actions = document.querySelectorAll('.void-intelligence__manage-action');
-    return sections.length === 3 && actions.length === 4 &&
+    return sections.length === 4 && actions.length === 4 &&
       !!document.querySelector('.void-intelligence__manage-export-history') &&
       !!document.querySelector('.void-intelligence__manage-import-history') &&
       !!document.querySelector('.void-intelligence__manage-export-prompts') &&
       !!document.querySelector('.void-intelligence__manage-import-prompts');`));
+  say('B3b the Void Admin row opens the exact admin URL in a new tab', await evl(`
+    var link = document.querySelector('.void-intelligence__manage-admin-link');
+    var body = document.querySelector('.void-intelligence__manage-body');
+    if (!link || !body.contains(link)) return false;
+    var label = link.querySelector('.void-intelligence__manage-admin-label');
+    var icon = link.querySelector('svg');
+    return link.tagName === 'A' &&
+      link.getAttribute('href') === 'https://minoodar.github.io/void/?admin=true' &&
+      link.pathname === '/void/' && link.search === '?admin=true' &&
+      link.target === '_blank' &&
+      link.rel === 'noopener noreferrer' &&
+      label.textContent === 'Void Admin' &&
+      !!icon && icon.getAttribute('aria-hidden') === 'true' &&
+      link.offsetParent !== null;`));
 
   await escape();
   await ctx.waitFor("document.querySelector('.void-intelligence__manage').open !== true", 'Escape closes gateway', 4000);
@@ -578,6 +592,15 @@ export default async function (ctx) {
     var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
     return close.right <= gear.left + 0.5 && gear.right <= clear.left + 0.5 &&
       row.left <= close.left && clear.right <= row.right + 0.5;`));
+  say('I1c the Void Admin row keeps its label and hugs the RTL start edge', await evl(`
+    var link = document.querySelector('.void-intelligence__manage-admin-link');
+    var body = document.querySelector('.void-intelligence__manage-body');
+    var lr = link.getBoundingClientRect();
+    var br = body.getBoundingClientRect();
+    return window.getComputedStyle(link).direction === 'rtl' &&
+      link.textContent.indexOf('Void Admin') !== -1 &&
+      lr.right <= br.right + 0.5 && lr.right >= br.right - 24 &&
+      lr.left >= br.left - 0.5;`));
   await closeManage();
   await ctx.shot('header-rtl');
   await evl("window.VoidIntelligence.setLang('en'); return true;");
@@ -670,10 +693,14 @@ export default async function (ctx) {
   say('J1 the gateway becomes a bottom sheet at 360px', await evl(`
     var manage = document.querySelector('.void-intelligence__manage');
     var rect = manage.getBoundingClientRect();
+    var link = document.querySelector('.void-intelligence__manage-admin-link');
+    var lr = link.getBoundingClientRect();
     return rect.left >= -1 && rect.right <= window.innerWidth + 1 &&
       rect.bottom <= window.innerHeight + 1 && rect.bottom >= window.innerHeight - 2 &&
       rect.width >= window.innerWidth - 2 &&
-      document.querySelector('.void-intelligence__manage-export-history').offsetParent !== null;`));
+      document.querySelector('.void-intelligence__manage-export-history').offsetParent !== null &&
+      link.offsetParent !== null && lr.height >= 28 &&
+      lr.left >= rect.left - 0.5 && lr.right <= rect.right + 0.5;`));
   await ctx.shot('management-mobile');
   await ctx.setViewport(1280, 900, false);
   await ctx.evaljs('new Promise(function (resolve) { setTimeout(resolve, 160); })');
