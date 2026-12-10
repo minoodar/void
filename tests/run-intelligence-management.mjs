@@ -315,6 +315,40 @@ export default async function (ctx) {
       hint.offsetParent !== null &&
       hint.scrollWidth <= hint.clientWidth + 1 &&
       hint.getBoundingClientRect().height <= size * 1.6 + 0.5;`));
+  say('A6 the title line carries a silent Void Admin icon link', await evl(`
+    var link = document.querySelector('.void-intelligence__admin-entry');
+    var title = document.querySelector('.void-intelligence__title');
+    var titles = document.querySelector('.void-intelligence__titles');
+    var actions = document.querySelector('.void-intelligence__head-actions');
+    if (!link || !title || !titles || !actions) return false;
+    var lr = link.getBoundingClientRect();
+    var tr = title.getBoundingClientRect();
+    var ar = actions.getBoundingClientRect();
+    var svg = link.querySelector('svg');
+    return titles.contains(link) && link.previousElementSibling === title &&
+      link.tagName === 'A' && link.tabIndex === 0 &&
+      link.textContent.trim() === '' && !link.hasAttribute('title') &&
+      link.getAttribute('href') === 'https://minoodar.github.io/void/?admin=true' &&
+      link.pathname === '/void/' && link.search === '?admin=true' &&
+      link.target === '_blank' && link.rel === 'noopener noreferrer' &&
+      link.getAttribute('aria-label') === 'Open Void Admin in a new tab' &&
+      !!svg && svg.getAttribute('aria-hidden') === 'true' &&
+      lr.width > 0 && lr.width <= 24 && lr.height <= 24 &&
+      lr.left >= tr.right - 0.5 && lr.left - tr.right <= 8 &&
+      Math.abs((lr.top + lr.bottom) / 2 - (tr.top + tr.bottom) / 2) <= 2 &&
+      lr.right <= ar.left + 0.5;`));
+  say('A7 the icon leaves the title on one line and the head unbroken', await evl(`
+    var title = document.querySelector('.void-intelligence__title');
+    var head = document.querySelector('.void-intelligence__head');
+    var link = document.querySelector('.void-intelligence__admin-entry');
+    var size = parseFloat(window.getComputedStyle(title).fontSize);
+    var tr = title.getBoundingClientRect();
+    var lr = link.getBoundingClientRect();
+    return title.getClientRects().length === 1 &&
+      tr.height <= size * 1.8 + 0.5 &&
+      lr.top >= tr.top - 0.5 && lr.bottom <= tr.bottom + 0.5 &&
+      head.scrollWidth <= head.clientWidth + 1;`));
+  await ctx.shot('admin-entry-desktop');
 
   /* ================= B. open, focus, close ================= */
 
@@ -324,28 +358,14 @@ export default async function (ctx) {
       document.querySelector('.void-intelligence__manage').open === true &&
       document.querySelector('.void-intelligence__gear').getAttribute('aria-expanded') === 'true';`));
   say('B2 focus lands on the first section action', (await activeClass()).indexOf('manage-history') !== -1, await activeClass());
-  say('B3 the gateway carries the four sections and four actions', await evl(`
+  say('B3 the gateway carries the three sections and four actions', await evl(`
     var sections = document.querySelectorAll('.void-intelligence__manage-section');
     var actions = document.querySelectorAll('.void-intelligence__manage-action');
-    return sections.length === 4 && actions.length === 4 &&
+    return sections.length === 3 && actions.length === 4 &&
       !!document.querySelector('.void-intelligence__manage-export-history') &&
       !!document.querySelector('.void-intelligence__manage-import-history') &&
       !!document.querySelector('.void-intelligence__manage-export-prompts') &&
       !!document.querySelector('.void-intelligence__manage-import-prompts');`));
-  say('B3b the Void Admin row opens the exact admin URL in a new tab', await evl(`
-    var link = document.querySelector('.void-intelligence__manage-admin-link');
-    var body = document.querySelector('.void-intelligence__manage-body');
-    if (!link || !body.contains(link)) return false;
-    var label = link.querySelector('.void-intelligence__manage-admin-label');
-    var icon = link.querySelector('svg');
-    return link.tagName === 'A' &&
-      link.getAttribute('href') === 'https://minoodar.github.io/void/?admin=true' &&
-      link.pathname === '/void/' && link.search === '?admin=true' &&
-      link.target === '_blank' &&
-      link.rel === 'noopener noreferrer' &&
-      label.textContent === 'Void Admin' &&
-      !!icon && icon.getAttribute('aria-hidden') === 'true' &&
-      link.offsetParent !== null;`));
 
   await escape();
   await ctx.waitFor("document.querySelector('.void-intelligence__manage').open !== true", 'Escape closes gateway', 4000);
@@ -592,15 +612,19 @@ export default async function (ctx) {
     var clear = document.querySelector('.void-intelligence__clear').getBoundingClientRect();
     return close.right <= gear.left + 0.5 && gear.right <= clear.left + 0.5 &&
       row.left <= close.left && clear.right <= row.right + 0.5;`));
-  say('I1c the Void Admin row keeps its label and hugs the RTL start edge', await evl(`
-    var link = document.querySelector('.void-intelligence__manage-admin-link');
-    var body = document.querySelector('.void-intelligence__manage-body');
+  say('I1c the admin icon follows the RTL title with its Persian label', await evl(`
+    var link = document.querySelector('.void-intelligence__admin-entry');
+    var title = document.querySelector('.void-intelligence__title');
+    var titles = document.querySelector('.void-intelligence__titles');
     var lr = link.getBoundingClientRect();
-    var br = body.getBoundingClientRect();
+    var tr = title.getBoundingClientRect();
+    var tbr = titles.getBoundingClientRect();
     return window.getComputedStyle(link).direction === 'rtl' &&
-      link.textContent.indexOf('Void Admin') !== -1 &&
-      lr.right <= br.right + 0.5 && lr.right >= br.right - 24 &&
-      lr.left >= br.left - 0.5;`));
+      link.getAttribute('aria-label') === 'باز کردن مدیریت Void Admin در تب تازه' &&
+      link.textContent.trim() === '' &&
+      tr.right <= tbr.right + 0.5 &&
+      lr.right <= tr.left + 0.5 && tr.left - lr.right <= 8 &&
+      Math.abs((lr.top + lr.bottom) / 2 - (tr.top + tr.bottom) / 2) <= 2;`));
   await closeManage();
   await ctx.shot('header-rtl');
   await evl("window.VoidIntelligence.setLang('en'); return true;");
@@ -629,6 +653,9 @@ export default async function (ctx) {
     var row = document.querySelector('.void-intelligence__head-actions');
     var rect = row.getBoundingClientRect();
     var hint = document.querySelector('.void-intelligence__hint');
+    var title = document.querySelector('.void-intelligence__title');
+    var link = document.querySelector('.void-intelligence__admin-entry');
+    var lr = link.getBoundingClientRect();
     var buttons = row.querySelectorAll('button');
     var smallest = 999;
     for (var i = 0; i < buttons.length; i++) {
@@ -643,6 +670,9 @@ export default async function (ctx) {
       rect.width >= head.width - 1 &&
       rect.right <= head.right + 0.5 && rect.left >= head.left - 0.5 &&
       smallest >= 30 &&
+      link.offsetParent !== null && lr.width <= 24 && lr.height <= 24 &&
+      lr.left >= 0 && lr.right <= window.innerWidth + 0.5 && lr.bottom <= rect.top + 0.5 &&
+      title.getClientRects().length === 1 &&
       hint.offsetParent !== null && hint.scrollWidth <= hint.clientWidth + 1 &&
       hint.getBoundingClientRect().height <= size * 1.6 + 0.5;`));
   await ctx.shot('header-mobile');
@@ -658,6 +688,9 @@ export default async function (ctx) {
     var history = document.querySelector('.void-intelligence__history-open').getBoundingClientRect();
     var prompts = document.querySelector('.void-intelligence__prompts-open').getBoundingClientRect();
     var hint = document.querySelector('.void-intelligence__hint');
+    var title = document.querySelector('.void-intelligence__title').getBoundingClientRect();
+    var link = document.querySelector('.void-intelligence__admin-entry');
+    var lr = link.getBoundingClientRect();
     var size = parseFloat(window.getComputedStyle(hint).fontSize);
     return panel.getAttribute('dir') === 'rtl' &&
       row.top >= titles.bottom - 0.5 &&
@@ -665,6 +698,9 @@ export default async function (ctx) {
       close.left < gear.left && gear.left < clear.left &&
       clear.left < history.left && history.left < prompts.left &&
       prompts.right <= row.right + 0.5 &&
+      link.offsetParent !== null && lr.width <= 24 && lr.height <= 24 &&
+      lr.left >= 0 && lr.right <= window.innerWidth + 0.5 && lr.bottom <= row.top + 0.5 &&
+      lr.right <= title.left + 0.5 && title.right <= titles.right + 0.5 &&
       hint.textContent === 'موسیقی را کشف کن. چیزی تازه بساز.' &&
       hint.scrollWidth <= hint.clientWidth + 1 &&
       hint.getBoundingClientRect().height <= size * 1.6 + 0.5 &&
@@ -693,14 +729,10 @@ export default async function (ctx) {
   say('J1 the gateway becomes a bottom sheet at 360px', await evl(`
     var manage = document.querySelector('.void-intelligence__manage');
     var rect = manage.getBoundingClientRect();
-    var link = document.querySelector('.void-intelligence__manage-admin-link');
-    var lr = link.getBoundingClientRect();
     return rect.left >= -1 && rect.right <= window.innerWidth + 1 &&
       rect.bottom <= window.innerHeight + 1 && rect.bottom >= window.innerHeight - 2 &&
       rect.width >= window.innerWidth - 2 &&
-      document.querySelector('.void-intelligence__manage-export-history').offsetParent !== null &&
-      link.offsetParent !== null && lr.height >= 28 &&
-      lr.left >= rect.left - 0.5 && lr.right <= rect.right + 0.5;`));
+      document.querySelector('.void-intelligence__manage-export-history').offsetParent !== null;`));
   await ctx.shot('management-mobile');
   await ctx.setViewport(1280, 900, false);
   await ctx.evaljs('new Promise(function (resolve) { setTimeout(resolve, 160); })');

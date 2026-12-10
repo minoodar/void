@@ -171,6 +171,33 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
   transition: background .55s ease;
 }
 #void-intelligence[dir="rtl"] .void-intelligence__title::before { margin-right: 0; margin-left: 9px; }
+/* A silent door to Void Admin, seated on the title line. No text, no tooltip: the glyph is
+   only a hint, so it stays faint until hover or keyboard focus. */
+.void-intelligence__title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.void-intelligence__admin-entry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: rgba(var(--vi-silver), .42);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, background .18s ease;
+}
+.void-intelligence__admin-entry:hover { color: rgba(250, 252, 255, .82); background: rgba(var(--vi-silver), .07); }
+.void-intelligence__admin-entry svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .void-intelligence__hint {
   margin: 0;
   font-size: 10.5px;
@@ -240,6 +267,7 @@ html.void-lowfx #void-intelligence::backdrop { background: rgba(2, 3, 8, .74); }
 .void-intelligence__close:focus-visible,
 .void-intelligence__clear:focus-visible,
 .void-intelligence__gear:focus-visible,
+.void-intelligence__admin-entry:focus-visible,
 .void-intelligence__history-open:focus-visible,
 .void-intelligence__history-back:focus-visible,
 .void-intelligence__history-new:focus-visible,
@@ -1411,38 +1439,6 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 .void-intelligence__manage-open:hover { background: rgba(var(--vi-silver), .1); border-color: rgba(var(--vi-silver), .28); }
 .void-intelligence__manage-open:disabled { opacity: .38; cursor: default; }
 .void-intelligence__manage-open:disabled:hover { background: rgba(var(--vi-silver), .05); border-color: rgba(var(--vi-silver), .18); }
-.void-intelligence__manage-admin-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  align-self: flex-start;
-  min-height: 32px;
-  padding: 6px 13px;
-  border: 1px solid rgba(var(--vi-silver), .18);
-  border-radius: 999px;
-  background: rgba(var(--vi-silver), .05);
-  color: rgba(250, 252, 255, .9);
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1.4;
-  text-decoration: none;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  transition: background .18s ease, border-color .18s ease;
-}
-.void-intelligence__manage-admin-link:hover { background: rgba(var(--vi-silver), .1); border-color: rgba(var(--vi-silver), .28); }
-.void-intelligence__manage-admin-icon {
-  display: block;
-  flex: none;
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  opacity: .72;
-}
 .void-intelligence__manage-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1557,7 +1553,6 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
 .void-intelligence__manage-confirm-replace:disabled { opacity: .45; cursor: default; }
 .void-intelligence__manage-close:focus-visible,
 .void-intelligence__manage-open:focus-visible,
-.void-intelligence__manage-admin-link:focus-visible,
 .void-intelligence__manage-action:focus-visible,
 .void-intelligence__manage-cancel:focus-visible,
 .void-intelligence__manage-restore:focus-visible,
@@ -1637,9 +1632,9 @@ html:not(.void-lowfx) .void-intelligence__turn--pending .void-intelligence__dots
   #void-intelligence[open] { animation: none; }
   #void-intelligence .void-intelligence__manage[open] { animation: none; }
   .void-intelligence__close, .void-intelligence__clear,
-  .void-intelligence__gear, .void-intelligence__manage-close,
-  .void-intelligence__manage-open, .void-intelligence__manage-admin-link,
-  .void-intelligence__manage-action,
+  .void-intelligence__gear, .void-intelligence__admin-entry,
+  .void-intelligence__manage-close,
+  .void-intelligence__manage-open, .void-intelligence__manage-action,
   .void-intelligence__manage-cancel, .void-intelligence__manage-restore,
   .void-intelligence__manage-confirm-cancel, .void-intelligence__manage-confirm-replace,
   .void-intelligence__history-open, .void-intelligence__history-back,

@@ -50,6 +50,7 @@
       title: 'Void Intelligence',
       intro: 'Ask about music, or bring a lyric to work on.',
       hint: 'Explore music. Create something new.',
+      adminEntry: 'Open Void Admin in a new tab',
       placeholder: 'Describe a mood, a song, a line that is not landing…',
       send: 'Send',
       stop: 'Stop',
@@ -200,6 +201,7 @@
       title: 'هوش کهکشانی',
       intro: 'دربارهٔ موسیقی بپرس، یا یک ترانه برای کار کردن بیاور.',
       hint: 'موسیقی را کشف کن. چیزی تازه بساز.',
+      adminEntry: 'باز کردن مدیریت Void Admin در تب تازه',
       placeholder: 'یک حال‌وهوا، یک آهنگ، یا بندی که نمی‌نشیند را بنویس…',
       send: 'بفرست',
       stop: 'توقف',
@@ -354,6 +356,7 @@
   var els = {
     title: dialog.querySelector('.void-intelligence__title'),
     hint: dialog.querySelector('.void-intelligence__hint'),
+    adminEntry: dialog.querySelector('.void-intelligence__admin-entry'),
     log: dialog.querySelector('.void-intelligence__log'),
     empty: dialog.querySelector('.void-intelligence__empty'),
     emptyText: dialog.querySelector('.void-intelligence__empty-text'),
@@ -862,6 +865,7 @@
     dialog.setAttribute('aria-label', S('ariaLabel'));
     els.title.textContent = S('title');
     els.hint.textContent = S('hint');
+    if (els.adminEntry) els.adminEntry.setAttribute('aria-label', S('adminEntry'));
     els.emptyText.textContent = S('intro');
     els.input.setAttribute('placeholder', S('placeholder'));
     els.input.setAttribute('aria-label', S('inputLabel'));
