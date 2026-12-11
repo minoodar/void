@@ -76,6 +76,8 @@ export const ERRORS = Object.freeze({
   input_too_large: 413,
   rate_limited: 429,
   capacity_reached: 429,
+  service_disabled: 503,
+  conflict: 409,
   provider_failed: 502,
   provider_timeout: 504,
   unavailable: 503
@@ -147,6 +149,86 @@ export function resolveConfig(env) {
     turnstileSecret: env.TURNSTILE_SECRET || (local ? '3x0000000000000000000000000000000AA' : ''),
     challengeRequired: requiresChallenge(env)
   };
+}
+
+function adminSecretMatches(request, secret) {
+  if (typeof secret !== 'string' || secret.length < 32) return false;
+  const match = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get('Authorization') || '');
+  if (!match) return false;
+  const encoder = new TextEncoder();
+  return Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(match[1])),
+    crypto.subtle.digest('SHA-256', encoder.encode(secret))
+  ]).then(([given, expected]) => {
+    const a = new Uint8Array(given), b = new Uint8Array(expected);
+    let diff = a.length ^ b.length;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    return diff === 0;
+  });
+}
+
+async function adminJson(request, maxBytes = 2048) {
+  const text = await request.text();
+  if (text.length > maxBytes) return null;
+  try { return JSON.parse(text || '{}'); } catch (_) { return null; }
+}
+
+async function readAdminState(db) {
+  return await db.prepare('SELECT enabled, revision, updated_at, tracking_since FROM intelligence_admin_settings WHERE id = 1').first();
+}
+
+async function handleAdmin(request, env, cors, nowMs) {
+  if (!env.DB) return fail(cors, 'unavailable');
+  if (typeof env.INTELLIGENCE_ADMIN_SECRET !== 'string' || env.INTELLIGENCE_ADMIN_SECRET.length < 32) return fail(cors, 'unavailable');
+  if (!await adminSecretMatches(request, env.INTELLIGENCE_ADMIN_SECRET)) return fail(cors, 'unauthorized');
+  const url = new URL(request.url);
+  if (url.pathname === '/admin/status' && request.method === 'GET') {
+    try {
+      const state = await readAdminState(env.DB);
+      if (!state) return fail(cors, 'unavailable');
+      return json({ ok: true, enabled: Number(state.enabled) === 1, revision: Number(state.revision), updated_at: Number(state.updated_at), tracking_since: Number(state.tracking_since) }, 200, noStore(cors));
+    } catch (_) { return fail(cors, 'unavailable'); }
+  }
+  if (url.pathname === '/admin/enabled' && request.method === 'POST') {
+    const body = await adminJson(request);
+    if (!body || typeof body.enabled !== 'boolean' || !Number.isSafeInteger(body.revision) || body.revision < 1) return fail(cors, 'invalid_json');
+    try {
+      const result = await env.DB.prepare('UPDATE intelligence_admin_settings SET enabled = ?, revision = revision + 1, updated_at = ? WHERE id = 1 AND revision = ?')
+        .bind(body.enabled ? 1 : 0, Math.floor(nowMs / 1000), body.revision).run();
+      if (changesOf(result) !== 1) return fail(cors, 'conflict');
+      const state = await readAdminState(env.DB);
+      return json({ ok: true, enabled: Number(state.enabled) === 1, revision: Number(state.revision), updated_at: Number(state.updated_at), tracking_since: Number(state.tracking_since) }, 200, noStore(cors));
+    } catch (_) { return fail(cors, 'unavailable'); }
+  }
+  if (url.pathname === '/admin/usage' && request.method === 'GET') {
+    try {
+      const day = new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, '');
+      const month = day.slice(0, 6);
+      const rows = await env.DB.prepare('SELECT period, period_key, requests, successes, failures, input_tokens, output_tokens, input_known, output_known, neurons_estimated FROM intelligence_usage_summary WHERE (period = ? AND period_key = ?) OR (period = ? AND period_key = ?) OR (period = ? AND period_key = ?)')
+        .bind('all', 'all', 'day', day, 'month', month).all();
+      const byPeriod = {};
+      for (const row of rows.results || []) byPeriod[row.period] = row;
+      const shape = row => {
+        row = row || {};
+        const successes = Number(row.successes) || 0;
+        const inputKnown = Number(row.input_known) || 0;
+        const outputKnown = Number(row.output_known) || 0;
+        return {
+          requests: Number(row.requests) || 0,
+          successes,
+          failures: Number(row.failures) || 0,
+          input_tokens: inputKnown === successes ? Number(row.input_tokens) || 0 : null,
+          output_tokens: outputKnown === successes ? Number(row.output_tokens) || 0 : null,
+          input_token_coverage: { reported: inputKnown, successful_requests: successes },
+          output_token_coverage: { reported: outputKnown, successful_requests: successes },
+          total_tokens: inputKnown === successes && outputKnown === successes ? (Number(row.input_tokens) || 0) + (Number(row.output_tokens) || 0) : null,
+          neurons_estimated: Number(row.neurons_estimated) || 0
+        };
+      };
+      return json({ ok: true, all_time: shape(byPeriod.all), today: shape(byPeriod.day), this_month: shape(byPeriod.month) }, 200, noStore(cors));
+    } catch (_) { return fail(cors, 'unavailable'); }
+  }
+  return fail(cors, 'not_found');
 }
 
 /* ---------------------------------------------------------------- */
@@ -384,12 +466,14 @@ function changesOf(result) {
 
 const RESERVE_VISITOR =
   'INSERT INTO intelligence_usage (scope, ident_hash, window_key, calls, neurons, blocked, updated_at) ' +
-  "VALUES ('visitor', ?, ?, 1, 0, 0, ?) ON CONFLICT(scope, ident_hash, window_key) DO UPDATE " +
+  "SELECT 'visitor', ?, ?, 1, 0, 0, ? WHERE EXISTS (SELECT 1 FROM intelligence_admin_settings WHERE id = 1 AND enabled = 1) " +
+  'ON CONFLICT(scope, ident_hash, window_key) DO UPDATE ' +
   'SET calls = calls + 1, updated_at = excluded.updated_at WHERE blocked = 0 AND calls < ?';
 
 const RESERVE_GLOBAL =
   'INSERT INTO intelligence_usage (scope, ident_hash, window_key, calls, neurons, blocked, updated_at) ' +
-  "VALUES ('global', 'global', ?, 1, 0, 0, ?) ON CONFLICT(scope, ident_hash, window_key) DO UPDATE " +
+  "SELECT 'global', 'global', ?, 1, 0, 0, ? WHERE EXISTS (SELECT 1 FROM intelligence_admin_settings WHERE id = 1 AND enabled = 1) " +
+  'ON CONFLICT(scope, ident_hash, window_key) DO UPDATE ' +
   'SET calls = calls + 1, updated_at = excluded.updated_at WHERE blocked = 0 AND calls < ?';
 
 /* Two guarded upserts per window in one transactional batch. `changes === 0` is
@@ -418,6 +502,10 @@ export async function reserveQuota(db, cfg, identHash, keys, nowMs) {
 
   if (!charged.global) {
     await release(db, identHash, keys, now, charged);
+    try {
+      const state = await readAdminState(db);
+      if (state && Number(state.enabled) !== 1) return { ok: false, error: 'service_disabled' };
+    } catch (_) { return { ok: false, error: 'unavailable' }; }
     return { ok: false, error: 'capacity_reached', retry_after: secondsTo(startOfNextDay(nowMs), nowMs) };
   }
   if (!charged.hourly || !charged.daily) {
@@ -665,14 +753,14 @@ function pickNumber(obj, keys) {
     const v = obj && obj[k];
     if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.floor(v);
   }
-  return 0;
+  return null;
 }
 
 /* Normalises the shapes Workers AI text generation actually returns: a bare
    string, a { response } object, or an OpenAI-style { choices }. */
 export function normalizeModelResult(raw) {
   if (!raw) throw new ProviderError('empty');
-  if (typeof raw === 'string') return { text: raw, inputTokens: 0, outputTokens: 0, finishReason: 'stop' };
+  if (typeof raw === 'string') return { text: raw, inputTokens: null, outputTokens: null, finishReason: 'stop' };
   if (typeof raw === 'object') {
     if (Array.isArray(raw.choices) && raw.choices.length) {
       const first = raw.choices[0] || {};
@@ -874,18 +962,33 @@ async function handleComplete(deps, env, cfg, request, cors, nowMs) {
   const parsed = validateCompletePayload(read.body, cfg);
   if (!parsed.ok) return fail(cors, parsed.error);
 
+  try {
+    const service = await readAdminState(env.DB);
+    if (!service) return fail(cors, 'unavailable');
+    if (Number(service.enabled) !== 1) {
+      await recordUsage(env.DB, nowMs, { success: false });
+      return fail(cors, 'service_disabled', { message: 'Void Intelligence is temporarily disabled. New AI requests are paused.' });
+    }
+  } catch (_) { return fail(cors, 'unavailable'); }
+
   const provider = resolveProvider(cfg.provider);
-  if (!provider) return fail(cors, 'unavailable');
+  if (!provider) {
+    await recordUsage(env.DB, nowMs, { success: false });
+    return fail(cors, 'unavailable');
+  }
 
   const keys = windowKeys(nowMs);
   const spend = await readSpend(env.DB, keys);
   if (spend.blocked) {
+    await recordUsage(env.DB, nowMs, { success: false });
     return fail(cors, 'capacity_reached', { retry_after: secondsTo(startOfNextDay(nowMs), nowMs) });
   }
 
   const reserved = await reserveQuota(env.DB, cfg, session.identHash, keys, nowMs);
   if (!reserved.ok) {
+    await recordUsage(env.DB, nowMs, { success: false });
     const extra = {};
+    if (reserved.error === 'service_disabled') extra.message = 'Void Intelligence is temporarily disabled. New AI requests are paused.';
     if (reserved.retry_after) extra.retry_after = reserved.retry_after;
     if (reserved.limit) extra.limit = reserved.limit;
     return fail(cors, reserved.error, extra);
@@ -913,12 +1016,14 @@ async function handleComplete(deps, env, cfg, request, cors, nowMs) {
        the global call count stays charged because the request really happened. */
     await release(env.DB, session.identHash, keys, Math.floor(nowMs / 1000),
       { hourly: true, daily: true, global: false });
+    await recordUsage(env.DB, nowMs, { success: false });
     const code = e instanceof ProviderError && e.code === 'timeout' ? 'provider_timeout' : 'provider_failed';
     return fail(cors, code);
   }
 
   const neurons = estimateNeurons(cfg, result, providerMessages);
   const accounted = await settleSpend(env.DB, keys, neurons, cfg.globalDailyNeurons, nowMs);
+  const telemetry = await recordUsage(env.DB, nowMs, { success: true, inputTokens: result.inputTokens, outputTokens: result.outputTokens, neurons });
   const cleaned = validateRecommendations(result.text, catalog);
 
   return json({
@@ -928,13 +1033,35 @@ async function handleComplete(deps, env, cfg, request, cors, nowMs) {
     recommendations: cleaned.recommendations,
     catalog_available: catalog.available,
     usage: {
-      input_tokens: result.inputTokens || null,
-      output_tokens: result.outputTokens || null,
+      input_tokens: result.inputTokens,
+      output_tokens: result.outputTokens,
       neurons_estimated: neurons
     },
-    accounting: accounted ? 'ok' : 'partial',
+    accounting: accounted && telemetry ? 'ok' : 'partial',
     session: { expires_at: session.exp }
   }, 200, noStore(cors));
+}
+
+async function recordUsage(db, nowMs, result) {
+  const now = Math.floor(nowMs / 1000);
+  const day = new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, '');
+  const month = day.slice(0, 6);
+  const values = [
+    ['all', 'all'], ['day', day], ['month', month]
+  ];
+  const statements = values.map(([period, key]) => db.prepare(
+    'INSERT INTO intelligence_usage_summary (period, period_key, requests, successes, failures, input_tokens, output_tokens, input_known, output_known, neurons_estimated, updated_at) ' +
+    'VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(period, period_key) DO UPDATE SET ' +
+    'requests = requests + 1, successes = successes + excluded.successes, failures = failures + excluded.failures, ' +
+    'input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens, ' +
+    'input_known = input_known + excluded.input_known, output_known = output_known + excluded.output_known, ' +
+    'neurons_estimated = neurons_estimated + excluded.neurons_estimated, updated_at = excluded.updated_at'
+  ).bind(period, key, result.success ? 1 : 0, result.success ? 0 : 1,
+    result.inputTokens == null ? 0 : result.inputTokens, result.outputTokens == null ? 0 : result.outputTokens,
+    result.inputTokens == null ? 0 : 1, result.outputTokens == null ? 0 : 1, result.neurons || 0, now));
+  statements.push(db.prepare("DELETE FROM intelligence_usage_summary WHERE (period = 'day' AND period_key < ?) OR (period = 'month' AND period_key < ?)")
+    .bind(new Date(nowMs - 400 * 86400000).toISOString().slice(0, 10).replace(/-/g, ''), new Date(nowMs - 800 * 86400000).toISOString().slice(0, 7).replace(/-/g, '')));
+  try { await db.batch(statements); return true; } catch (_) { return false; }
 }
 
 /* Defensive ceiling on what one turn can put on the page, independent of the
@@ -966,6 +1093,9 @@ export async function handleRequest(request, deps) {
   if (cors.present && !cors.allowed) return fail(cors, 'forbidden_origin');
 
   try {
+    if (url.pathname.indexOf('/admin/') === 0) {
+      return await handleAdmin(request, env, cors, nowMs);
+    }
     if (url.pathname === '/v1/session' && request.method === 'POST') {
       if (!env.DB) return fail(cors, 'unavailable');
       return await handleSession(deps, env, cfg, request, cors, nowMs);

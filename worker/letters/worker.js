@@ -172,6 +172,9 @@ export default {
         if (url.pathname === '/admin/session' && request.method === 'GET') {
           return json({ ok: true, service: 'void-galaxy-letters' }, 200, headers);
         }
+        if (url.pathname === '/admin/intelligence/status' && request.method === 'GET') return await proxyIntelligenceAdmin('/admin/status', 'GET', null, env, cors);
+        if (url.pathname === '/admin/intelligence/usage' && request.method === 'GET') return await proxyIntelligenceAdmin('/admin/usage', 'GET', null, env, cors);
+        if (url.pathname === '/admin/intelligence/enabled' && request.method === 'POST') return await proxyIntelligenceAdmin('/admin/enabled', 'POST', request, env, cors);
         if (url.pathname === '/admin/letters' && request.method === 'GET') {
           return await adminListLetters(url, env, cors);
         }
@@ -504,6 +507,42 @@ async function adminAuthorized(request, env) {
 
 function adminHeaders(cors) {
   return Object.assign({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }, cors.headers);
+}
+
+/* The existing admin credential ends at this Worker. A distinct secret only
+   configured server-side authorizes the fixed Intelligence Worker origin. */
+async function proxyIntelligenceAdmin(path, method, request, env, cors) {
+  const secret = env && env.INTELLIGENCE_ADMIN_SECRET;
+  if (typeof secret !== 'string' || secret.length < 32 || secret === env.ADMIN_SECRET) {
+    return json({ ok: false, error: 'unavailable' }, 503, adminHeaders(cors));
+  }
+  let body;
+  if (request) {
+    const raw = await request.text();
+    if (raw.length > 2048) return json({ ok: false, error: 'invalid_body' }, 400, adminHeaders(cors));
+    try { body = JSON.parse(raw); } catch (_) { return json({ ok: false, error: 'invalid_body' }, 400, adminHeaders(cors)); }
+    if (!body || typeof body.enabled !== 'boolean' || !Number.isSafeInteger(body.revision) || body.revision < 1) {
+      return json({ ok: false, error: 'invalid_body' }, 400, adminHeaders(cors));
+    }
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 10000) : 0;
+  try {
+    const response = await fetch('https://void-intelligence.minoodar.workers.dev' + path, {
+      method,
+      headers: Object.assign({ Authorization: 'Bearer ' + secret, Accept: 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}),
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller ? controller.signal : undefined
+    });
+    const text = await response.text();
+    if (text.length > 8192) return json({ ok: false, error: 'unavailable' }, 502, adminHeaders(cors));
+    let payload;
+    try { payload = JSON.parse(text); } catch (_) { payload = null; }
+    if (!payload || typeof payload !== 'object') return json({ ok: false, error: 'unavailable' }, 502, adminHeaders(cors));
+    return json(payload, response.status, adminHeaders(cors));
+  } catch (_) {
+    return json({ ok: false, error: 'unavailable' }, 503, adminHeaders(cors));
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 async function findActiveLetterById(env, id, now) {

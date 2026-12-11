@@ -211,6 +211,7 @@ function makeHarness(overrides = {}) {
     IDENTITY_SALT: 'phase-1-test-identity-salt-not-a-real-secret',
     SESSION_SIGNING_KEY: 'phase-1-test-signing-key-not-a-real-secret',
     TURNSTILE_SECRET: 'phase-1-test-turnstile-secret',
+    INTELLIGENCE_ADMIN_SECRET: 'phase-1-test-admin-service-secret-at-least-32-chars',
     /* The suite below describes a release where the human check is mandatory, so the
        harness starts there. The "Human verification switched off" group re-runs the
        security-critical parts with the shipped default to prove nothing else moved. */
@@ -702,7 +703,7 @@ await t('no request body can flip the setting either way', async () => {
 await t('no new route appears for the setting', async () => {
   const h = makeHarness(OFF);
   for (const [method, path] of [['POST', '/v1/config'], ['PUT', '/v1/session'], ['POST', '/admin/settings'], ['DELETE', '/v1/complete']]) {
-    const res = await ask(h.deps, path, { method, origin: PROD, body: {} });
+    const res = await ask(h.deps, path, { method, origin: PROD, auth: path.startsWith('/admin/') ? h.env.INTELLIGENCE_ADMIN_SECRET : undefined, body: {} });
     assert(res.status === 404 && res.data.error === 'not_found', method + ' ' + path + ' → ' + res.status);
   }
   return true;
@@ -1541,7 +1542,7 @@ await t('nothing conversational is ever stored', async () => {
   assert(!dump.includes('vault'), 'transcript text stored: ' + dump);
   assert(!dump.includes('lyric'), 'transcript text stored');
   const tables = h.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name);
-  assert(tables.length === 1 && tables[0] === 'intelligence_usage', JSON.stringify(tables));
+  assert(tables.length === 3 && ['intelligence_usage', 'intelligence_admin_settings', 'intelligence_usage_summary'].every(name => tables.includes(name)), JSON.stringify(tables));
   return true;
 });
 
@@ -1624,11 +1625,24 @@ await t('every migration is dated, additive and intelligence-scoped', () => {
   assert(migrationNames.length >= 1, 'no migration file found');
   for (const m of migrations) {
     const code = m.sql.split(/\r?\n/).filter(l => !/^\s*--/.test(l)).join('\n');
-    assert(/^\d{4}-\d{2}-\d{2}-intelligence.*\.sql$/.test(m.name), m.name);
+    assert(/^\d{4}-\d{2}-\d{2}-(?:intelligence|admin).*\.sql$/.test(m.name), m.name);
     assert(!/DROP\s+TABLE|ALTER\s+TABLE|DELETE\s+FROM|TRUNCATE/i.test(code), m.name + ' is not additive');
     assert(!/letters|podcast/i.test(code), m.name + ' references another backend');
   }
   assert(!/DROP\s+TABLE|ALTER\s+TABLE/i.test(schemaSql), 'schema.sql is not additive');
+  return true;
+});
+
+await t('admin migration is additive, repeatable, and leaves service enabled', () => {
+  const migration = migrations.find(m => m.name === '2026-12-11-admin-control-usage.sql');
+  assert(!!migration, 'admin/usage migration missing');
+  const { raw } = newDb(migrations[0].sql);
+  raw.exec(migration.sql);
+  raw.exec(migration.sql);
+  const state = raw.prepare('SELECT enabled, revision FROM intelligence_admin_settings WHERE id = 1').get();
+  assert(state.enabled === 1 && state.revision === 1, JSON.stringify(state));
+  const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+  assert(tables.includes('intelligence_usage_summary'), 'aggregate usage table missing on upgrade');
   return true;
 });
 
@@ -1665,9 +1679,10 @@ await t('the entrypoint exports only handlers', () => {
   return true;
 });
 
-await t('exactly the three documented routes exist', () => {
+await t('the documented public and protected routes exist', () => {
   const paths = new Set((coreSource.match(/url\.pathname === '([^']+)'/g) || []).map(m => /'([^']+)'/.exec(m)[1]));
-  assert([...paths].sort().join(',') === '/health,/v1/complete,/v1/session', [...paths].sort().join(','));
+  const expected = ['/admin/enabled', '/admin/status', '/admin/usage', '/health', '/v1/complete', '/v1/session'];
+  assert(expected.every(path => paths.has(path)), [...paths].sort().join(','));
   return true;
 });
 
@@ -1754,6 +1769,86 @@ await t('the identity hash is salt-scoped', async () => {
   const c = await core.identityHash(h.deps, '1.2.3.4', 'salt-two');
   assert(a === b && a !== c);
   assert(/^[0-9a-f]{64}$/.test(a));
+  return true;
+});
+
+group('admin service control and usage');
+
+await t('admin status and usage reject missing and incorrect service credentials', async () => {
+  const h = makeHarness();
+  const missing = await ask(h.deps, '/admin/status', { method: 'GET', origin: null, body: undefined });
+  const wrong = await ask(h.deps, '/admin/usage', { method: 'GET', origin: null, auth: 'wrong-secret', body: undefined });
+  assert(missing.status === 401 && wrong.status === 401, JSON.stringify([missing, wrong]));
+  return true;
+});
+
+await t('admin state defaults enabled and uses optimistic revision checks', async () => {
+  const h = makeHarness();
+  const get = () => ask(h.deps, '/admin/status', { method: 'GET', origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: undefined });
+  const initial = await get();
+  assert(initial.status === 200 && initial.data.enabled === true && initial.data.revision === 1, JSON.stringify(initial));
+  const disabled = await ask(h.deps, '/admin/enabled', { origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: { enabled: false, revision: 1 } });
+  assert(disabled.status === 200 && disabled.data.enabled === false && disabled.data.revision === 2, JSON.stringify(disabled));
+  const conflict = await ask(h.deps, '/admin/enabled', { origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: { enabled: true, revision: 1 } });
+  assert(conflict.status === 409 && conflict.data.error === 'conflict', JSON.stringify(conflict));
+  return true;
+});
+
+await t('disabled service rejects new completions without running inference', async () => {
+  const h = makeHarness();
+  const token = await h.token();
+  const set = await ask(h.deps, '/admin/enabled', { origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: { enabled: false, revision: 1 } });
+  assert(set.status === 200);
+  const res = await h.complete(token, VALID);
+  assert(res.status === 503 && res.data.error === 'service_disabled', JSON.stringify(res));
+  assert(res.data.message.includes('temporarily disabled'), JSON.stringify(res.data));
+  assert(h.calls.ai === 0, 'disabled service reached Workers AI');
+  const usage = await ask(h.deps, '/admin/usage', { method: 'GET', origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: undefined });
+  assert(usage.data.all_time.requests === 1 && usage.data.all_time.failures === 1, JSON.stringify(usage.data));
+  return true;
+});
+
+await t('disabling service does not interrupt an inference already in flight', async () => {
+  let markStarted;
+  let finishModel;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const modelResult = new Promise(resolve => { finishModel = resolve; });
+  const h = makeHarness({ ai: async () => { markStarted(); return await modelResult; } });
+  const token = await h.token();
+  const running = h.complete(token, VALID);
+  await started;
+  const changed = await ask(h.deps, '/admin/enabled', { origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: { enabled: false, revision: 1 } });
+  assert(changed.status === 200 && changed.data.enabled === false);
+  finishModel({ response: 'Already running', usage: { input_tokens: 4, output_tokens: 3 } });
+  const completed = await running;
+  assert(completed.status === 200 && completed.data.reply === 'Already running', JSON.stringify(completed));
+  return true;
+});
+
+await t('usage aggregates successes and provider failures without inventing token counts', async () => {
+  let call = 0;
+  const h = makeHarness({ ai: async () => {
+    call++;
+    if (call === 1) return { response: 'Known usage', usage: { input_tokens: 60, output_tokens: 24 } };
+    if (call === 2) return { response: 'Usage missing' };
+    throw new Error('provider fail');
+  } });
+  const token = await h.token();
+  assert((await h.complete(token, VALID)).status === 200);
+  assert((await h.complete(token, VALID)).status === 200);
+  assert((await h.complete(token, VALID)).status === 502);
+  const res = await ask(h.deps, '/admin/usage', { method: 'GET', origin: null, auth: h.env.INTELLIGENCE_ADMIN_SECRET, body: undefined });
+  const all = res.data.all_time;
+  assert(res.status === 200 && all.requests === 3 && all.successes === 2 && all.failures === 1, JSON.stringify(res));
+  assert(all.input_tokens === null && all.output_tokens === null && all.total_tokens === null, 'partial model token reporting was presented as complete');
+  assert(all.neurons_estimated > 0, 'estimated neurons were not recorded');
+  assert(res.data.today.requests === 3 && res.data.this_month.requests === 3, 'UTC window aggregates missing');
+  return true;
+});
+
+await t('reported zero tokens remain available as zero rather than becoming estimated counts', async () => {
+  const normalized = core.normalizeModelResult({ response: 'ok', usage: { input_tokens: 0, output_tokens: 0 } });
+  assert(normalized.inputTokens === 0 && normalized.outputTokens === 0, JSON.stringify(normalized));
   return true;
 });
 
