@@ -1936,6 +1936,114 @@
         if (refresh || !state.letters.rows.length) loadLetters();
       }
     });
+
+    registerModule({
+      id: 'intelligence',
+      label: 'Void Intelligence',
+      icon: 'signal',
+      sections: [{ id: 'overview', label: 'Service and usage' }],
+      perSection: true,
+      enter: function () { loadIntelligenceAdmin(); },
+      mount: function (handles) {
+        var host = handles.sections.overview;
+        host.innerHTML = '<div class="va-cards"><article class="va-card"><h3>AI service</h3>' +
+          '<p id="va-intelligence-state" role="status" aria-live="polite">Loading current service status…</p>' +
+          '<p id="va-intelligence-updated"></p><button id="va-intelligence-toggle" class="va-btn va-btn--primary" type="button" disabled>Loading…</button></article>' +
+          '<article class="va-card"><h3>Usage overview</h3><p>Aggregate request and model usage. Token counts are shown only when the model reported them for every successful request in that period.</p>' +
+          '<button id="va-intelligence-refresh" class="va-btn" type="button">Refresh usage</button></article></div>' +
+          '<div id="va-intelligence-usage" aria-live="polite"></div>';
+        host.querySelector('#va-intelligence-refresh').addEventListener('click', loadIntelligenceAdmin);
+        host.querySelector('#va-intelligence-toggle').addEventListener('click', toggleIntelligenceAdmin);
+        state.intelligenceHost = host;
+      }
+    });
+  }
+
+  function intelligenceApi(path, options) { return api('/admin/intelligence/' + path, options); }
+
+  function intFormat(value) {
+    return value === null || value === undefined ? 'Unavailable' : Number(value).toLocaleString();
+  }
+
+  function loadIntelligenceAdmin() {
+    var host = state.intelligenceHost;
+    if (!host || !state.token) return;
+    var stateNode = host.querySelector('#va-intelligence-state');
+    var updatedNode = host.querySelector('#va-intelligence-updated');
+    var toggle = host.querySelector('#va-intelligence-toggle');
+    stateNode.textContent = 'Loading current service status…';
+    toggle.disabled = true;
+    Promise.all([intelligenceApi('status'), intelligenceApi('usage')]).then(function (responses) {
+      var status = responses[0], usage = responses[1];
+      if (status.status !== 200 || !status.data || !status.data.ok) {
+        stateNode.textContent = 'Service status or usage is unavailable. Check Worker configuration and migration status.';
+        updatedNode.textContent = '';
+        toggle.textContent = 'Unavailable';
+        toggle.disabled = true;
+      } else {
+        var enabled = status.data.enabled === true;
+        stateNode.textContent = enabled ? 'Enabled — new AI requests are allowed.' : 'Disabled — new AI requests are blocked.';
+        updatedNode.textContent = 'Last status change: ' + fmtTime(status.data.updated_at) + ' · Usage tracking since: ' + fmtTime(status.data.tracking_since);
+        toggle.textContent = enabled ? 'Disable service' : 'Enable service';
+        toggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        toggle.disabled = false;
+        toggle.dataset.enabled = enabled ? 'true' : 'false';
+        toggle.dataset.revision = String(status.data.revision);
+      }
+      renderIntelligenceUsage(host.querySelector('#va-intelligence-usage'), usage.status === 200 && usage.data && usage.data.ok ? usage.data : null);
+    });
+  }
+
+  function renderIntelligenceUsage(host, data) {
+    host.textContent = '';
+    if (!data) { host.textContent = 'Usage data unavailable.'; return; }
+    var periods = [
+      ['All time (since tracking began)', data.all_time],
+      ['Today (UTC)', data.today],
+      ['This month (UTC)', data.this_month]
+    ];
+    periods.forEach(function (item) {
+      var section = document.createElement('section');
+      section.className = 'va-section';
+      section.setAttribute('aria-label', item[0]);
+      var heading = document.createElement('h2');
+      heading.textContent = item[0];
+      section.appendChild(heading);
+      var grid = document.createElement('div');
+      grid.className = 'va-cards';
+      var values = item[1] || {};
+      [
+        ['Requests', values.requests], ['Successful', values.successes], ['Failed', values.failures],
+        ['Input tokens', values.input_tokens], ['Output tokens', values.output_tokens], ['Total tokens', values.total_tokens],
+        ['Estimated Workers AI Neurons', values.neurons_estimated]
+      ].forEach(function (metric) {
+        var card = document.createElement('div'); card.className = 'va-stat';
+        var key = document.createElement('span'); key.className = 'va-stat__k'; key.textContent = metric[0];
+        var value = document.createElement('strong'); value.className = 'va-stat__v'; value.textContent = intFormat(metric[1]);
+        card.appendChild(key); card.appendChild(value); grid.appendChild(card);
+      });
+      section.appendChild(grid); host.appendChild(section);
+    });
+  }
+
+  function toggleIntelligenceAdmin() {
+    var host = state.intelligenceHost;
+    if (!host) return;
+    var button = host.querySelector('#va-intelligence-toggle');
+    var currentlyEnabled = button.dataset.enabled === 'true';
+    var next = !currentlyEnabled;
+    askConfirm(next ? 'Enable Void Intelligence?' : 'Disable Void Intelligence?',
+      next ? 'New requests will be accepted by the AI service.' : 'New AI requests will be refused. Requests already running will continue.',
+      next ? 'Enable' : 'Disable', !next).then(function (confirmed) {
+        if (!confirmed) return;
+        button.disabled = true;
+        intelligenceApi('enabled', { method: 'POST', body: { enabled: next, revision: Number(button.dataset.revision) } }).then(function (response) {
+          if (response.status === 200 && response.data && response.data.ok) toast('Void Intelligence service status updated.');
+          else if (response.status === 409) toast('The service state changed elsewhere. Status was refreshed.', 'error');
+          else toast('Could not update Void Intelligence service status.', 'error');
+          loadIntelligenceAdmin();
+        });
+      });
   }
 
   var shell = {

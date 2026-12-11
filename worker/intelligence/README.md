@@ -18,10 +18,11 @@ call or persistent memory.
 | --- | --- |
 | `worker.js` | Entrypoint. Exports only the `fetch` handler (workerd requirement). |
 | `core.js` | All logic: config, Turnstile, tokens, validation, quotas, catalogue, provider seam, routing. Every function is exported so the test can drive it directly. |
-| `schema.sql` | The counters table for a fresh install. |
+| `schema.sql` | Fresh-install schema for quota counters, service state, and aggregate usage. |
 | `migrations/2026-12-07-intelligence-phase1.sql` | The same table as an additive, idempotent migration. |
+| `migrations/2026-12-11-admin-control-usage.sql` | Enables the admin control and aggregate-only usage accounting. |
 | `wrangler.toml` | Bindings and non-secret variables. |
-| `test/worker.test.mjs` | 142 offline assertions — no network, no wrangler, no inference cost. |
+| `test/worker.test.mjs` | Offline assertions — no network, no wrangler, no inference cost. |
 | `TEST-REPORT.md` | What was actually run on 2026-12-07, with the baseline comparison and the limits of that evidence. |
 
 ## Bindings
@@ -34,6 +35,7 @@ call or persistent memory.
 | `SESSION_SIGNING_KEY` | secret | Signs session tokens. Rotate → sessions are invalidated, nothing else. |
 | `TURNSTILE_SECRET` | secret | Server-side Siteverify secret. Unused while `TURNSTILE_ENABLED` has the check off. |
 | `TURNSTILE_ENABLED` | var | Human verification on or off, read **once** in `resolveConfig`. Shipped as `"0"`: a session is minted without a challenge token. `1`/`true`/`on`/`yes` make the token mandatory again; anything else — including a typo — leaves it off, and `/health` says which. A redeploy, never a code change. |
+| `INTELLIGENCE_ADMIN_SECRET` | secret | At least 32 random characters; shared only with the Letters Worker as a server-to-server credential. Never sent to a browser. |
 
 `wrangler.toml` deliberately contains **no** plaintext secret. Local development reads
 `.dev.vars` (git-ignored).
@@ -49,11 +51,13 @@ wrangler d1 create void-intelligence-db
 #   00000000-0000-4000-8000-000000000000 — deploying with the placeholder must fail loudly
 
 wrangler d1 execute DB --remote --file=migrations/2026-12-07-intelligence-phase1.sql
+wrangler d1 execute DB --remote --file=migrations/2026-12-11-admin-control-usage.sql
 wrangler d1 execute DB --remote --file=schema.sql        # optional: idempotent backstop
 
 wrangler secret put IDENTITY_SALT          # >= 32 chars, high entropy
 wrangler secret put SESSION_SIGNING_KEY    # >= 32 chars, different from the above
 wrangler secret put TURNSTILE_SECRET
+wrangler secret put INTELLIGENCE_ADMIN_SECRET # use the same high-entropy secret in worker/letters
 
 wrangler deploy
 curl -s https://void-intelligence.<subdomain>.workers.dev/health
@@ -65,6 +69,27 @@ confirmed `database_id` in `wrangler.toml`, which is what the letters backend al
 **Nothing here runs from this machine.** There are no Cloudflare credentials in this
 checkout, and this task explicitly forbade creating or changing production resources.
 The commands above are a hand-off, not something an agent has executed.
+
+## Admin service control and usage
+
+The existing `?admin=true` panel login continues to authenticate against the Letters
+Worker. Its authenticated API proxies Intelligence admin calls to a fixed Worker URL
+using `INTELLIGENCE_ADMIN_SECRET`; this separate credential must be configured as a
+Worker secret in both `worker/intelligence` and `worker/letters`. It is never included
+in frontend code. The Intelligence Worker itself checks the credential on each admin
+request. Apply the additive admin/usage migration before deploying code that reads the
+new tables; it seeds the service as enabled to preserve current behavior.
+
+Usage summaries begin when that migration is applied; historical requests cannot be
+reconstructed. Daily and monthly periods use UTC. Input/output/total tokens are shown
+only when Workers AI returned token counts for every successful request in that period.
+Neurons are explicitly estimates calculated from reported token counts where present,
+otherwise from the existing conservative text-length estimate and the model rate table.
+Request totals count valid, authenticated completion attempts, including service-disabled,
+quota and provider failures; unauthenticated and malformed requests are excluded. Failed
+requests have no authoritative per-request Neuron billing data, so failed-call Neurons are
+not claimed. Aggregate summaries contain no prompts, conversations, raw IP addresses,
+or per-visitor identifiers.
 
 ## Turnstile and the frontend
 

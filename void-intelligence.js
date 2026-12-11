@@ -182,6 +182,7 @@
       offline: 'You appear to be offline.',
       rateLimited: 'Too many requests. Try again in {n}.',
       capacity: 'The assistant has reached today’s limit. It returns tomorrow.',
+      serviceDisabled: 'Void Intelligence is temporarily disabled. New requests are paused; please try again later.',
       providerFailed: 'The model did not answer. Try again in a moment.',
       timeout: 'The model took too long. Try again.',
       expired: 'Your session ended. Send that again.',
@@ -332,6 +333,7 @@
       offline: 'به نظر می‌رسد آفلاین هستید.',
       rateLimited: 'درخواست‌ها زیاد بود. دوباره پس از {n}.',
       capacity: 'دستیار به سقف امروز رسیده است. فردا بازمی‌گردد.',
+      serviceDisabled: 'سرویس هوش مصنوعی وُید موقتاً غیرفعال است. درخواست‌های جدید متوقف شده‌اند؛ لطفاً بعداً دوباره تلاش کنید.',
       providerFailed: 'مدل پاسخ نداد. کمی دیگر دوباره تلاش کن.',
       timeout: 'مدل دیر کرد. دوباره تلاش کن.',
       expired: 'جلسه تمام شد. دوباره بفرست.',
@@ -1538,6 +1540,7 @@
   function describeError(code, data) {
     if (code === 'rate_limited') return fill(S('rateLimited'), humanise(data && data.retry_after));
     if (code === 'capacity_reached') return S('capacity');
+    if (code === 'service_disabled') return S('serviceDisabled');
     if (code === 'token_expired' || code === 'unauthorized') return S('expired');
     if (code === 'provider_failed') return S('providerFailed');
     if (code === 'provider_timeout') return S('timeout');

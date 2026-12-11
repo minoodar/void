@@ -129,6 +129,7 @@ function createEnv(overrides = {}) {
     DB: new D1(raw),
     LETTER_SALT: TEST_SALT,
     ADMIN_SECRET: TEST_ADMIN_SECRET,
+    INTELLIGENCE_ADMIN_SECRET: 'letters-to-intelligence-test-secret-at-least-32-chars',
     ENVIRONMENT: 'local-dev',
     __raw: raw
   }, overrides);
@@ -330,10 +331,11 @@ await test('wrangler.toml targets the letters Worker and its D1 binding', async 
   assert(wranglerToml.includes('559070d9-afb4-471e-8839-78866e9437a1'), 'D1 database_id missing');
 });
 
-await test('worker source has no logging and no outbound fetch', async () => {
+await test('worker source has no logging and only the fixed Intelligence admin proxy fetch', async () => {
   const consoleCalls = [...workerSource.matchAll(/\bconsole\s*\.\s*(\w+)\s*\(/g)];
   assert(consoleCalls.length === 2 && consoleCalls.every(call => call[1] === 'error'), 'unexpected console usage found');
-  assert(!/\bfetch\s*\(\s*['"`]/.test(workerSource), 'outbound fetch found');
+  const outbound = [...workerSource.matchAll(/\bfetch\s*\(\s*(['"`])([^'"`]+)\1/g)].map(match => match[2]);
+  assert(outbound.length === 1 && outbound[0] === 'https://void-intelligence.minoodar.workers.dev', 'unexpected outbound fetch target: ' + outbound.join(','));
   assert(!/\bXMLHttpRequest\b|\bsendBeacon\b/.test(workerSource), 'outbound request API found');
 });
 
@@ -1124,6 +1126,35 @@ await test('GET /admin/session proves the bearer without touching data', async (
   equal((await call(env, '/admin/session', { origin: null, headers: adminAuth('wrong-secret-value') })).status, 403, 'wrong bearer');
   const noSecret = createEnv({ ADMIN_SECRET: undefined });
   equal((await call(noSecret, '/admin/session', { origin: null, headers: adminAuth() })).status, 503, 'unset secret fails closed');
+});
+
+await test('Intelligence admin proxy requires the existing login and uses only its separate service secret upstream', async () => {
+  const env = createEnv();
+  const oldFetch = globalThis.fetch;
+  let upstreamUrl = '';
+  let upstreamAuth = '';
+  globalThis.fetch = async (url, init) => {
+    upstreamUrl = String(url);
+    upstreamAuth = new Headers(init.headers).get('authorization');
+    return new Response(JSON.stringify({ ok: true, enabled: true, revision: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const denied = await call(env, '/admin/intelligence/status', { origin: null });
+    equal(denied.status, 401, 'unauthenticated panel request refused');
+    const result = await call(env, '/admin/intelligence/status', { origin: null, headers: adminAuth() });
+    equal(result.status, 200, 'authorized panel request proxied');
+    equal(upstreamUrl, 'https://void-intelligence.minoodar.workers.dev/admin/status', 'fixed upstream target');
+    equal(upstreamAuth, 'Bearer ' + env.INTELLIGENCE_ADMIN_SECRET, 'service secret used upstream');
+    assert(upstreamAuth !== 'Bearer ' + TEST_ADMIN_SECRET, 'master admin secret was forwarded');
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+await test('Intelligence admin proxy fails closed when its service secret is not configured', async () => {
+  const env = createEnv({ INTELLIGENCE_ADMIN_SECRET: undefined });
+  const result = await call(env, '/admin/intelligence/status', { origin: null, headers: adminAuth() });
+  equal(result.status, 503, 'missing service secret refused');
+  const reused = createEnv({ INTELLIGENCE_ADMIN_SECRET: TEST_ADMIN_SECRET });
+  equal((await call(reused, '/admin/intelligence/status', { origin: null, headers: adminAuth() })).status, 503, 'login credential cannot double as service credential');
 });
 
 await test('DELETE /admin/letters/:id removes the letter and its submission idempotently', async () => {
