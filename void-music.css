@@ -229,15 +229,30 @@ body.void-music-leaving > *:not(#starfield):not(.space-vignette):not(#void-music
     transition: opacity .2s ease, transform .2s ease, visibility 0s linear .2s;
 }
 .vm-pop.is-open { opacity: 1; visibility: visible; transform: none; transition: opacity .2s ease, transform .2s ease; }
-.vm-vol-pop { padding: 12px 14px; transform: translate(-50%, 6px); transform-origin: bottom center; }
-.vm-vol-pop.is-open { transform: translate(-50%, 0); }
-.vm-vol-pop input[type="range"] {
-    -webkit-appearance: none; appearance: none; width: 120px; height: 28px; margin: 0; background: transparent; cursor: pointer;
+/* ---- ولوم: یک ریلِ عمودیِ شیشه‌ای، یک هویت در دسکتاپ/موبایل/TV ----
+   پاپ‌اور باریک است تا در گوشهٔ چپِ داک هم کامل داخلِ دید بماند؛ ریل برخلافِ
+   اسلایدرِ افقیِ قبلی هیچ‌جا بریده نمی‌شود. سطحِ شیشه‌ای همان رسپیِ مشترکِ
+   void-glass.css است (html .vm-pop) — اینجا فقط سنجه و پدینگِ خودش را دارد. */
+html .vm-vol-pop {
+    padding: 12px 10px; border-radius: 12px;
+    transform: translate(-50%, 6px); transform-origin: bottom center;
 }
-.vm-vol-pop input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: rgba(235, 240, 245, .28); border-radius: 2px; }
+.vm-vol-pop.is-open { transform: translate(-50%, 0); }
+.vm-vol-rail { width: 30px; height: 132px; display: flex; align-items: center; justify-content: center; }
+.vm-vol-pop input[type="range"] {
+    -webkit-appearance: none; appearance: none; flex: none;
+    width: 132px; height: 30px; margin: 0; background: transparent; cursor: pointer;
+    transform: rotate(-90deg);   /* ۰ پایین، ۱۰۰ بالا؛ هیت‌باکس همان ۳۰×۱۳۲ دورانی است */
+}
+.vm-vol-pop input[type="range"]::-webkit-slider-runnable-track {
+    height: 3px; border-radius: 3px;
+    background: linear-gradient(to right, rgba(235, 240, 245, .82) var(--p, 50%), rgba(235, 240, 245, .16) var(--p, 50%));
+}
 .vm-vol-pop input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%;
-    background: #fbbf24; box-shadow: 0 0 6px rgba(251, 191, 36, .8); border: 0;
+    -webkit-appearance: none; width: 13px; height: 13px; margin-top: -5px; border-radius: 50%;
+    background: rgba(250, 252, 255, .96);
+    box-shadow: 0 0 0 1px rgba(8, 10, 14, .6);
+    border: 0;
 }
 .vm-vol-pop input[type="range"]:focus-visible { outline: 2px solid rgba(220, 230, 240, .9); outline-offset: 2px; border-radius: 6px; }
 
@@ -613,19 +628,12 @@ html[dir="rtl"] #ai-ntp-fs-btn { order: -99; }
 #ai-ntp-apps-panel #ai-ntp-account img { width: 26px; height: 26px; border-radius: 50%; flex: none; }
 
 
-/* ---- تنظیم صدای کامل: کم ← → زیاد ---- */
-.vm-vol-pop { padding: 10px 14px 12px; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-.vm-vol-val { text-align: center; font-size: 13px; font-weight: 600; letter-spacing: .04em; color: var(--vm-fg-hi); font-variant-numeric: tabular-nums; }
-.vm-vol-row { display: flex; align-items: center; gap: 10px; direction: ltr; }
-.vm-vol-row .vm-ico { width: 18px; height: 18px; flex: none; opacity: .75; }
-.vm-vol-lo { opacity: .5 !important; }
-.vm-vol-pop input[type="range"] { width: 150px; }
-.vm-vol-pop input[type="range"]::-webkit-slider-runnable-track {
-    height: 4px; border-radius: 4px;
-    background: linear-gradient(to right, #fbbf24 var(--p, 50%), rgba(235, 240, 245, .26) var(--p, 50%));
+/* ---- ولومِ لمسی: همان ریل، فقط کمی بلندتر و با هیت‌باکسِ ۴۴px ---- */
+@media (pointer: coarse) {
+    .vm-vol-rail { width: 44px; height: 144px; }
+    .vm-vol-pop input[type="range"] { width: 144px; height: 44px; }
+    .vm-vol-pop input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; margin-top: -7.5px; }
 }
-.vm-vol-pop input[type="range"]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -6px; }
-@media (pointer: coarse) { .vm-vol-pop input[type="range"] { width: 180px; height: 36px; } .vm-vol-pop input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -9px; } }
 /* آیکونِ دکمهٔ صدا سطح را نشان می‌دهد: صفر = خط‌خطی، کم = یک موج، بالا = دو موج */
 .vm-vol[data-level="1"] .vm-waves path:nth-child(2) { display: none; }
 

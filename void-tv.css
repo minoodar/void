@@ -199,7 +199,8 @@ html.void-tv .vm-clock { font-size: 12px; }
 html.void-tv .vm-open-label { font-size: 15px; }
 html.void-tv .vm-pop { border-radius: 16px; }
 html.void-tv .vm-pop button { font-size: 14px; }
-html.void-tv .vm-vol-pop input[type="range"] { width: 160px; height: 36px; }
+html.void-tv .vm-vol-pop .vm-vol-rail { width: 40px; height: 180px; }
+html.void-tv .vm-vol-pop input[type="range"] { width: 180px; height: 40px; }
 html.void-tv .vm-vol-pop input[type="range"]::-webkit-slider-runnable-track { height: 3px; }
 html.void-tv .vm-vol-pop input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; margin-top: -7.5px; }
 
@@ -376,7 +377,8 @@ html.void-tv .vm-seek:focus { box-shadow: 0 0 0 3px rgba(251, 191, 36, .85); }
   html.void-tv .vm-clock { font-size: 17px; }
   html.void-tv .vm-open-label { font-size: 20px; }
   html.void-tv .vm-pop button { font-size: 20px; }
-  html.void-tv .vm-vol-pop input[type="range"] { width: 220px; height: 48px; }
+  html.void-tv .vm-vol-pop .vm-vol-rail { width: 52px; height: 230px; }
+  html.void-tv .vm-vol-pop input[type="range"] { width: 230px; height: 52px; }
 
   html.void-tv #void-god-panel {
     width: min(800px, 52vw, calc(100vw - 192px));
