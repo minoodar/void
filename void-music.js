@@ -1221,12 +1221,12 @@
 
     // پاپ‌اورها
     els.volPop = el('div', 'vm-pop vm-vol-pop', { role: 'group' });
-    els.volRange = el('input', '', { type: 'range', min: '0', max: '100', step: '1' });
-    // نمایشِ کاملِ صدا: آیکونِ «کم» سمتِ چپ، آیکونِ «زیاد» سمتِ راست، پرشدنِ طلاییِ مسیر و عددِ درصد
-    els.volVal = el('div', 'vm-vol-val', { 'aria-hidden': 'true' });
-    const vrow = el('div', 'vm-vol-row');
-    vrow.append(icon(ICON.vol, 'vm-vol-lo'), els.volRange, icon(ICON.vol.concat(ICON.waves), 'vm-vol-hi'));
-    els.volPop.append(els.volVal, vrow);
+    // یک اسلایدرِ عمودیِ لخت: بدونِ عدد، بدونِ ردیفِ آیکون. دکمهٔ بلندگو سطح/سکوت را نشان
+    // می‌دهد و aria-valuetext همان درصد را برای صفحه‌خوان نگه می‌دارد.
+    els.volRange = el('input', '', { type: 'range', min: '0', max: '100', step: '1', 'aria-orientation': 'vertical' });
+    const volRail = el('div', 'vm-vol-rail');
+    volRail.appendChild(els.volRange);
+    els.volPop.append(volRail);
     els.queuePop = el('div', 'vm-pop vm-queue-pop', { role: 'group' });
     const head = el('div', 'vm-queue-head');
     els.addFiles = el('button', 'vm-chip', { type: 'button' });
@@ -1753,7 +1753,6 @@
     els.volRange.value = String(Math.round(shown * 100));
     els.volRange.style.setProperty('--p', Math.round(shown * 100) + '%');
     els.volRange.setAttribute('aria-valuetext', pct + '%');
-    els.volVal.textContent = muted ? '0%' : pct + '%';
   }
   let toastTimer = 0;
   let toastAction = null;
