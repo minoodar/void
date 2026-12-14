@@ -510,10 +510,15 @@ function adminHeaders(cors) {
 }
 
 /* The existing admin credential ends at this Worker. A distinct secret only
-   configured server-side authorizes the fixed Intelligence Worker origin. */
+   configured server-side authorizes the Intelligence Worker, reached through the
+   INTELLIGENCE service binding rather than a same-zone public hostname. */
 async function proxyIntelligenceAdmin(path, method, request, env, cors) {
   const secret = env && env.INTELLIGENCE_ADMIN_SECRET;
+  const upstream = env && env.INTELLIGENCE;
   if (typeof secret !== 'string' || secret.length < 32 || secret === env.ADMIN_SECRET) {
+    return json({ ok: false, error: 'unavailable' }, 503, adminHeaders(cors));
+  }
+  if (!upstream || typeof upstream.fetch !== 'function') {
     return json({ ok: false, error: 'unavailable' }, 503, adminHeaders(cors));
   }
   let body;
@@ -528,7 +533,9 @@ async function proxyIntelligenceAdmin(path, method, request, env, cors) {
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 10000) : 0;
   try {
-    const response = await fetch('https://void-intelligence.minoodar.workers.dev' + path, {
+    // The host is a placeholder under a service binding: only the path reaches the
+    // peer Worker, which routes on it. An absolute URL is still required.
+    const response = await upstream.fetch('https://void-intelligence.minoodar.workers.dev' + path, {
       method,
       headers: Object.assign({ Authorization: 'Bearer ' + secret, Accept: 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}),
       body: body ? JSON.stringify(body) : undefined,

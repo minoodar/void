@@ -130,9 +130,30 @@ function createEnv(overrides = {}) {
     LETTER_SALT: TEST_SALT,
     ADMIN_SECRET: TEST_ADMIN_SECRET,
     INTELLIGENCE_ADMIN_SECRET: 'letters-to-intelligence-test-secret-at-least-32-chars',
+    INTELLIGENCE: intelligenceBinding(),
     ENVIRONMENT: 'local-dev',
     __raw: raw
   }, overrides);
+}
+
+/* Service-binding shim. The admin proxy must reach Intelligence through
+   env.INTELLIGENCE.fetch, never through a global fetch to a same-zone hostname. */
+const intelligenceCalls = [];
+function intelligenceBinding(handler) {
+  return {
+    async fetch(url, init = {}) {
+      intelligenceCalls.push({ url: String(url), init });
+      if (handler) return handler(String(url), init);
+      return new Response(JSON.stringify({ ok: true, enabled: true, revision: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  };
+}
+
+function lastIntelligenceCall() {
+  return intelligenceCalls[intelligenceCalls.length - 1] || null;
 }
 
 let ipCounter = 0;
@@ -331,11 +352,22 @@ await test('wrangler.toml targets the letters Worker and its D1 binding', async 
   assert(wranglerToml.includes('559070d9-afb4-471e-8839-78866e9437a1'), 'D1 database_id missing');
 });
 
-await test('worker source has no logging and only the fixed Intelligence admin proxy fetch', async () => {
+await test('wrangler.toml routes the admin proxy through an INTELLIGENCE service binding', async () => {
+  const services = /\[\[services\]\]([^\[]*)/.exec(wranglerToml);
+  assert(services, 'no [[services]] block in wrangler.toml');
+  assert(/binding\s*=\s*"INTELLIGENCE"/.test(services[1]), 'INTELLIGENCE binding missing');
+  assert(/service\s*=\s*"void-intelligence"/.test(services[1]), 'binding must target the void-intelligence worker');
+});
+
+await test('worker source has no logging and only the bound Intelligence admin proxy fetch', async () => {
   const consoleCalls = [...workerSource.matchAll(/\bconsole\s*\.\s*(\w+)\s*\(/g)];
   assert(consoleCalls.length === 2 && consoleCalls.every(call => call[1] === 'error'), 'unexpected console usage found');
   const outbound = [...workerSource.matchAll(/\bfetch\s*\(\s*(['"`])([^'"`]+)\1/g)].map(match => match[2]);
   assert(outbound.length === 1 && outbound[0] === 'https://void-intelligence.minoodar.workers.dev', 'unexpected outbound fetch target: ' + outbound.join(','));
+  const globalFetch = [...workerSource.matchAll(/(?:^|[^.\w$])fetch\s*\(\s*['"`]/g)];
+  assert(globalFetch.length === 0, 'a global fetch() with a literal URL remains; use the INTELLIGENCE binding');
+  const boundFetch = [...workerSource.matchAll(/\bupstream\.fetch\s*\(/g)];
+  assert(boundFetch.length === 1, 'admin proxy must issue exactly one binding fetch');
   assert(!/\bXMLHttpRequest\b|\bsendBeacon\b/.test(workerSource), 'outbound request API found');
 });
 
@@ -1128,25 +1160,80 @@ await test('GET /admin/session proves the bearer without touching data', async (
   equal((await call(noSecret, '/admin/session', { origin: null, headers: adminAuth() })).status, 503, 'unset secret fails closed');
 });
 
-await test('Intelligence admin proxy requires the existing login and uses only its separate service secret upstream', async () => {
+await test('Intelligence admin proxy requires the existing login and uses only its separate service secret over the binding', async () => {
   const env = createEnv();
+  intelligenceCalls.length = 0;
+  let globalFetchUsed = false;
   const oldFetch = globalThis.fetch;
-  let upstreamUrl = '';
-  let upstreamAuth = '';
-  globalThis.fetch = async (url, init) => {
-    upstreamUrl = String(url);
-    upstreamAuth = new Headers(init.headers).get('authorization');
-    return new Response(JSON.stringify({ ok: true, enabled: true, revision: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
+  globalThis.fetch = async () => { globalFetchUsed = true; return new Response('{}', { status: 200 }); };
   try {
     const denied = await call(env, '/admin/intelligence/status', { origin: null });
     equal(denied.status, 401, 'unauthenticated panel request refused');
+    equal(intelligenceCalls.length, 0, 'refused request must not reach Intelligence');
     const result = await call(env, '/admin/intelligence/status', { origin: null, headers: adminAuth() });
     equal(result.status, 200, 'authorized panel request proxied');
-    equal(upstreamUrl, 'https://void-intelligence.minoodar.workers.dev/admin/status', 'fixed upstream target');
+    const upstreamAuth = new Headers(lastIntelligenceCall().init.headers).get('authorization');
+    equal(lastIntelligenceCall().url, 'https://void-intelligence.minoodar.workers.dev/admin/status', 'fixed upstream target');
     equal(upstreamAuth, 'Bearer ' + env.INTELLIGENCE_ADMIN_SECRET, 'service secret used upstream');
     assert(upstreamAuth !== 'Bearer ' + TEST_ADMIN_SECRET, 'master admin secret was forwarded');
+    assert(!globalFetchUsed, 'the admin proxy must not fall back to a global fetch');
   } finally { globalThis.fetch = oldFetch; }
+});
+
+await test('Intelligence admin proxy fails closed when the INTELLIGENCE binding is absent', async () => {
+  const env = createEnv({ INTELLIGENCE: undefined });
+  intelligenceCalls.length = 0;
+  const oldFetch = globalThis.fetch;
+  let globalFetchUsed = false;
+  globalThis.fetch = async () => { globalFetchUsed = true; return new Response('{}', { status: 200 }); };
+  try {
+    const result = await call(env, '/admin/intelligence/status', { origin: null, headers: adminAuth() });
+    equal(result.status, 503, 'missing binding refuses as a server fault');
+    equal(intelligenceCalls.length, 0, 'no upstream call attempted');
+    assert(!globalFetchUsed, 'a missing binding must not be replaced by a hostname fetch');
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+await test('Intelligence admin proxy forwards status, refuses non-JSON bodies, and never leaks them', async () => {
+  const unauthorized = createEnv({
+    INTELLIGENCE: intelligenceBinding(() => new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), {
+      status: 401, headers: { 'Content-Type': 'application/json' }
+    }))
+  });
+  const denied = await call(unauthorized, '/admin/intelligence/status', { origin: null, headers: adminAuth() });
+  equal(denied.status, 401, 'upstream 401 is forwarded as 401');
+  equal(denied.data.error, 'unauthorized', 'upstream error name is preserved');
+
+  const edgePage = createEnv({
+    INTELLIGENCE: intelligenceBinding(() => new Response('<html><title>Error 1042</title></html>', {
+      status: 404, headers: { 'Content-Type': 'text/html' }
+    }))
+  });
+  const refused = await call(edgePage, '/admin/intelligence/usage', { origin: null, headers: adminAuth() });
+  equal(refused.status, 502, 'a non-JSON upstream body is unavailable, not passed through');
+  equal(refused.data.error, 'unavailable', 'no upstream body reaches the panel');
+
+  const oversized = createEnv({
+    INTELLIGENCE: intelligenceBinding(() => new Response(JSON.stringify({ ok: true, pad: 'x'.repeat(9000) }), { status: 200 }))
+  });
+  equal((await call(oversized, '/admin/intelligence/usage', { origin: null, headers: adminAuth() })).status, 502, 'oversized body refused');
+
+  const throwing = createEnv({ INTELLIGENCE: { fetch: async () => { throw new Error('binding unavailable'); } } });
+  equal((await call(throwing, '/admin/intelligence/status', { origin: null, headers: adminAuth() })).status, 503, 'a thrown binding call is a server fault');
+});
+
+await test('Intelligence admin proxy carries the enabled mutation over the binding unchanged', async () => {
+  const env = createEnv();
+  intelligenceCalls.length = 0;
+  const result = await call(env, '/admin/intelligence/enabled', {
+    method: 'POST', origin: null, headers: adminAuth(), body: { enabled: false, revision: 3 }
+  });
+  equal(result.status, 200, 'mutation proxied');
+  const last = lastIntelligenceCall();
+  equal(last.url, 'https://void-intelligence.minoodar.workers.dev/admin/enabled', 'fixed mutation target');
+  equal(last.init.method, 'POST', 'method preserved');
+  equal(last.init.body, JSON.stringify({ enabled: false, revision: 3 }), 'body forwarded verbatim');
+  equal(new Headers(last.init.headers).get('content-type'), 'application/json', 'json content type set');
 });
 
 await test('Intelligence admin proxy fails closed when its service secret is not configured', async () => {
