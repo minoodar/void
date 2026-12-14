@@ -6,6 +6,7 @@
 - D1 database: void-galaxy-letters-phase4-staging-20261112
 - D1 ID: 2ef3cd89-e4d4-45f6-9ec1-73ae1a5aa639
 - Wrangler config: wrangler.phase4-staging.toml
+- Service binding: INTELLIGENCE -> void-intelligence (admin proxy; the same binding is in the production and local configs)
 
 Use only the explicit staging config and verify its D1 name and ID before any remote operation. Never use the default wrangler.toml for Phase 4 staging operations. Never target Production.
 

@@ -22,6 +22,8 @@ const schemaSql = currentSchemaSql
   .replace(/(\bexpires_at\s+INTEGER NOT NULL),([ \t]*-- Unix timestamp in seconds)/, '$1$2');
 const workerSource = await readFile(join(root, 'worker.js'), 'utf8');
 const wranglerToml = await readFile(join(root, 'wrangler.toml'), 'utf8');
+const wranglerLocalToml = await readFile(join(root, 'wrangler.local.toml'), 'utf8');
+const wranglerStagingToml = await readFile(join(root, 'wrangler.phase4-staging.toml'), 'utf8');
 const migrationNames = (await readdir(join(root, 'migrations')))
   .filter(name => name.endsWith('.sql'))
   .sort();
@@ -352,11 +354,19 @@ await test('wrangler.toml targets the letters Worker and its D1 binding', async 
   assert(wranglerToml.includes('559070d9-afb4-471e-8839-78866e9437a1'), 'D1 database_id missing');
 });
 
-await test('wrangler.toml routes the admin proxy through an INTELLIGENCE service binding', async () => {
-  const services = /\[\[services\]\]([^\[]*)/.exec(wranglerToml);
-  assert(services, 'no [[services]] block in wrangler.toml');
-  assert(/binding\s*=\s*"INTELLIGENCE"/.test(services[1]), 'INTELLIGENCE binding missing');
-  assert(/service\s*=\s*"void-intelligence"/.test(services[1]), 'binding must target the void-intelligence worker');
+await test('every wrangler config routes the admin proxy through an INTELLIGENCE service binding', async () => {
+  const configs = {
+    'wrangler.toml': wranglerToml,
+    'wrangler.local.toml': wranglerLocalToml,
+    'wrangler.phase4-staging.toml': wranglerStagingToml
+  };
+  for (const [name, source] of Object.entries(configs)) {
+    const services = /\[\[services\]\]([^\[]*)/.exec(source);
+    assert(services, 'no [[services]] block in ' + name);
+    assert(/binding\s*=\s*"INTELLIGENCE"/.test(services[1]), 'INTELLIGENCE binding missing in ' + name);
+    assert(/service\s*=\s*"void-intelligence"/.test(services[1]), 'binding must target the void-intelligence worker in ' + name);
+    assert(!/global_fetch_strictly_public/.test(source), name + ' must not fall back to public same-zone fetch');
+  }
 });
 
 await test('worker source has no logging and only the bound Intelligence admin proxy fetch', async () => {
