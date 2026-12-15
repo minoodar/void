@@ -7,6 +7,10 @@ ENVIRONMENT = "local-dev"
 ALLOW_LOCAL = "1"
 MUSIC_DOMAINS_ENABLED = "1"
 
+[[services]]
+binding = "INTELLIGENCE"
+service = "void-intelligence"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "void-galaxy-letters-local"

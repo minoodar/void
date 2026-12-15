@@ -73,7 +73,8 @@ The commands above are a hand-off, not something an agent has executed.
 ## Admin service control and usage
 
 The existing `?admin=true` panel login continues to authenticate against the Letters
-Worker. Its authenticated API proxies Intelligence admin calls to a fixed Worker URL
+Worker. Its authenticated API proxies Intelligence admin calls over the Letters `INTELLIGENCE`
+service binding, so the request never leaves Cloudflare's network
 using `INTELLIGENCE_ADMIN_SECRET`; this separate credential must be configured as a
 Worker secret in both `worker/intelligence` and `worker/letters`. It is never included
 in frontend code. The Intelligence Worker itself checks the credential on each admin
