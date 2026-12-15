@@ -1027,13 +1027,15 @@
     S.guestVol = typeof g.volume === 'number' ? g.volume : v;
     return true;
   }
-  /* سطحِ نمایش‌داده‌شدهٔ اسلایدر: ولومِ همان پخش‌کننده‌ای که الان صدا دارد. */
+  /* سطحِ نمایش‌داده‌شدهٔ اسلایدر: ولومِ همان پخش‌کننده‌ای که الان صدا دارد.
+     سکوت سطحِ ذخیره‌شده را صفر نمی‌کند؛ اسلایدر همان سطح را نشان می‌دهد تا
+     تغییرش در حالت Mute فقط مقدارِ ذخیره‌شده را عوض کند. */
   function volumeShown() {
     if (S.sessionOwner === 'guest' && S.guest) {
       if (typeof S.guest.volume === 'number' && isFinite(S.guest.volume)) return S.guest.volume;
       return typeof S.guestVol === 'number' ? S.guestVol : 1;
     }
-    return S.muted ? 0 : S.vol;
+    return S.vol;
   }
   function setVolume(v) {
     const isNum = typeof v === 'number' && isFinite(v);
@@ -1046,7 +1048,6 @@
     if (!isNum) return false;
     ensureAudio();
     S.vol = clamp(v, 0, 1);
-    if (S.vol > 0) S.muted = false;
     try { localStorage.setItem(VOL_KEY, String(S.vol)); } catch (e) {}
     applyVolume(); syncVolume();
     return true;
@@ -1748,10 +1749,11 @@
     const shown = volumeShown();
     const muted = guest ? shown === 0 : !!(S.muted || S.vol === 0);
     els.vol.dataset.muted = muted ? '1' : '0';
-    const pct = Math.round((muted ? 0 : shown) * 100);
+    const pct = Math.round(shown * 100);
     els.vol.dataset.level = muted ? '0' : (shown < 0.34 ? '1' : '2');
-    els.volRange.value = String(Math.round(shown * 100));
-    els.volRange.style.setProperty('--p', Math.round(shown * 100) + '%');
+    els.vol.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    els.volRange.value = String(pct);
+    els.volRange.style.setProperty('--p', pct + '%');
     els.volRange.setAttribute('aria-valuetext', pct + '%');
   }
   let toastTimer = 0;
@@ -2454,7 +2456,7 @@
       try {
         const ae = document.activeElement;
         const kb = !!(ae && (els.volPop.contains(ae) || els.queuePop.contains(ae) || els.soundPop.contains(ae)) && ae.matches && ae.matches(':focus-visible'));
-        hot = S.ptrDown || els.volPop.matches(':hover') || els.queuePop.matches(':hover') || els.soundPop.matches(':hover') || kb;
+        hot = S.ptrDown || els.vol.matches(':hover') || els.volPop.matches(':hover') || els.queuePop.matches(':hover') || els.soundPop.matches(':hover') || kb;
       } catch (e) {}
       if (hot) { armPop(); return; }
       closePops();
@@ -2490,7 +2492,12 @@
     els.fs.addEventListener('click', toggleFullscreen);
     els.widget.addEventListener('click', function () { setWidget(!S.widgetShown); });
     document.addEventListener('fullscreenchange', function () { if (S.built) relabel(); if (!document.fullscreenElement) S.fsByUs = false; });
-    els.vol.addEventListener('click', function (e) { e.stopPropagation(); const o = !els.volPop.classList.contains('is-open'); closePops(); setPop('vol', o); });
+    els.vol.addEventListener('pointerenter', function () {
+      if (!S.open) return;
+      if (els.volPop.classList.contains('is-open')) { armPop(); return; }
+      closePops(); setPop('vol', true);
+    });
+    els.vol.addEventListener('click', function (e) { e.stopPropagation(); toggleMute(); });
     els.queueBtn.addEventListener('click', function (e) { e.stopPropagation(); const o = !els.queuePop.classList.contains('is-open'); closePops(); setPop('queue', o); });
     els.volRange.addEventListener('input', function () { setVolume(parseInt(els.volRange.value, 10) / 100); });
     els.volRange.addEventListener('pointerup', function () { try { els.volRange.blur(); } catch (e) {} });   // فوکوسِ ماوس نباید پاپ‌اور را باز نگه دارد
