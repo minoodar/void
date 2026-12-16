@@ -1821,7 +1821,7 @@ function createdAtEpochSeconds(value){
   if(typeof value==='number')return Number.isSafeInteger(value)?value:null;
   if(typeof value!=='string'||!value.trim())return null;
   const input=value.trim();
-  if(/^[+-]?\d+$/.test(input)){
+  if(/^[+-]?\d+(?:\.0+)?$/.test(input)){
     const seconds=Number(input);
     return Number.isSafeInteger(seconds)?seconds:null;
   }

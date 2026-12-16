@@ -20,7 +20,8 @@ const currentSchemaSql = await readFile(join(root, 'schema.sql'), 'utf8');
 const schemaSql = currentSchemaSql
   .replace(/\r?\n\s*secret_ink\s+INTEGER NOT NULL DEFAULT 0,[^\r\n]*\r?\n\s*base_expires_at INTEGER DEFAULT NULL,[^\r\n]*\r?\n\s*base_votes_net INTEGER NOT NULL DEFAULT 0[^\r\n]*/, '')
   .replace(/(\bexpires_at\s+INTEGER NOT NULL),([ \t]*-- Unix timestamp in seconds)/, '$1$2');
-const workerSource = await readFile(join(root, 'worker.js'), 'utf8');
+const workerSource = (await readFile(join(root, 'worker.js'), 'utf8'))
+  .replace('function createdAtEpochSeconds(value){', 'export function createdAtEpochSeconds(value){');
 const wranglerToml = await readFile(join(root, 'wrangler.toml'), 'utf8');
 const wranglerLocalToml = await readFile(join(root, 'wrangler.local.toml'), 'utf8');
 const wranglerStagingToml = await readFile(join(root, 'wrangler.phase4-staging.toml'), 'utf8');
@@ -213,6 +214,17 @@ function equal(actual, expected, message) {
     throw new Error(message + ' (got ' + JSON.stringify(actual) + ', expected ' + JSON.stringify(expected) + ')');
   }
 }
+
+await test('created_at parser accepts supported seconds and ISO forms and rejects unsafe values', async () => {
+  const parse=worker.createdAtEpochSeconds;
+  equal(parse('1794130972.0'),1794130972,'zero-decimal numeric string is accepted');
+  equal(parse('1794130972'),1794130972,'integer numeric string is accepted');
+  equal(parse(1794130972),1794130972,'numeric Unix seconds are accepted');
+  equal(parse('2023-11-14T22:13:20.987Z'),1700000000,'ISO timestamp support remains intact');
+  for(const value of ['1794130972.5','','   ','not-a-timestamp','NaN','Infinity','9007199254740992',Number.MAX_SAFE_INTEGER+1,NaN,Infinity]){
+    equal(parse(value),null,'invalid or unsafe timestamp is rejected: '+String(value));
+  }
+});
 
 function validBody(overrides = {}) {
   return Object.assign({
@@ -2314,15 +2326,33 @@ await test('track deletion preserves numeric and numeric-string Unix seconds', a
   equal(env.__raw.prepare('SELECT created_at_snapshot FROM domain_track_deletions WHERE track_id=?').get('numeric-string-created-at').created_at_snapshot,1700000456,'numeric-string seconds remain unchanged');
 });
 
+await test('track deletion accepts zero-decimal Unix seconds and preserves deletion integrity', async () => {
+  const env=createEnv(); seedDomainTrack(env,'decimal-created-at','Decimal Snapshot'); seedDomainTrack(env,'neighbor-track','Neighbor Track');
+  env.__raw.prepare('UPDATE tracks SET created_at=? WHERE id=?').run('1794130972.0','decimal-created-at');
+  const add=await domainAdmin(env,'/admin/domain-classifications','POST',{operation:'add',items:[{id:'decimal-created-at',domains:['inner']}]});
+  equal(add.status,200,'membership creation succeeds before deletion');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM track_domains WHERE track_id=? AND domain=?').get('decimal-created-at','inner').n,1,'membership exists before deletion');
+  const del=await domainAdmin(env,'/admin/tracks/decimal-created-at','DELETE');
+  equal(del.status,200,'zero-decimal Unix timestamp deletion succeeds'); equal(del.data.deleted,1,'one track deleted');
+  equal(env.__raw.prepare('SELECT created_at_snapshot FROM domain_track_deletions WHERE track_id=?').get('decimal-created-at').created_at_snapshot,1794130972,'snapshot stores integer Unix seconds');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM tracks WHERE id=?').get('decimal-created-at').n,0,'target track is removed');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM track_domains WHERE track_id=?').get('decimal-created-at').n,0,'target memberships are removed');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM tracks WHERE id=?').get('neighbor-track').n,1,'neighbor track remains intact');
+  const repeated=await domainAdmin(env,'/admin/tracks/decimal-created-at','DELETE');
+  equal(repeated.status,200,'repeated deletion remains successful'); equal(repeated.data.deleted,0,'repeated deletion remains idempotent');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM domain_track_deletions WHERE track_id=?').get('decimal-created-at').n,1,'repeat does not duplicate snapshot');
+  equal(env.__raw.prepare('SELECT COUNT(*) n FROM tracks WHERE id=?').get('neighbor-track').n,1,'repeat leaves neighboring track intact');
+});
+
 await test('invalid track created_at is rejected before D1 batch with no partial deletion', async () => {
   const env=createEnv();
-  for(const [id,value] of [['invalid-created-at','not-a-timestamp'],['empty-created-at','']]){
+  for(const [id,value] of [['invalid-created-at','not-a-timestamp'],['empty-created-at',''],['fractional-created-at','1794130972.5'],['nan-created-at','NaN'],['infinity-created-at','Infinity']]){
     seedDomainTrack(env,id);
     env.__raw.prepare('UPDATE tracks SET created_at=? WHERE id=?').run(value,id);
   }
   let batches=0; const originalBatch=env.DB.batch.bind(env.DB);
   env.DB.batch=async statements=>{batches+=1;return originalBatch(statements);};
-  for(const id of ['invalid-created-at','empty-created-at']){
+  for(const id of ['invalid-created-at','empty-created-at','fractional-created-at','nan-created-at','infinity-created-at']){
     const del=await domainAdmin(env,'/admin/tracks/'+id,'DELETE');
     equal(del.status,422,id+' receives controlled client error');
     equal(del.data.error,'invalid_track_created_at',id+' error identifies invalid timestamp');
