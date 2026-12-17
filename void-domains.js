@@ -598,6 +598,15 @@
   var button=document.getElementById('void-golden-folder'); if(!button||!window.VoidDomains||!window.VoidDomains.createConstellation)return;
   var base=window.__VOID_API_BASE__||(window.VoidLettersApi&&typeof window.VoidLettersApi.base==='string'?window.VoidLettersApi.base:'https://void-galaxy-letters.minoodar.workers.dev');
   var podcastEnabled=!!window.__VOID_PODCAST_FLAG__, domainKeys=window.VoidDomains.DOMAIN_ORDER, domainData=null, busy=false, activeFilter=false, catalogUrls=new Map();
+  var podcastLoaderState='not-loaded';
+  window.__VOID_PODCAST_LOADER_STATE__=podcastLoaderState;
+  function setPodcastLoaderState(next){
+    if(next!=='not-loaded'&&next!=='loading'&&next!=='ready'&&next!=='failed')return;
+    if(podcastLoaderState===next)return;
+    podcastLoaderState=next;
+    window.__VOID_PODCAST_LOADER_STATE__=next;
+    try{window.dispatchEvent(new CustomEvent('podcast:loaderstate',{detail:{state:next}}));}catch(e){}
+  }
   var root=document.getElementById('void-music-root');
   var note=document.createElement('div'); note.className='vdc-note'; note.setAttribute('role','status'); note.setAttribute('aria-live','polite'); document.body.appendChild(note);
   var noteTimer=0;
@@ -668,14 +677,17 @@
     openPodcastWindow=function(returnFocus){
       if(!pwPromise){
         pwPromise=new Promise(function(resolve,reject){
+          setPodcastLoaderState('loading');
+          var settled=false;
           var link=document.createElement('link');link.rel='stylesheet';link.href='podcast-window.css?v=20261127-libraryart1';document.head.appendChild(link);
           var tl=document.createElement('link');tl.rel='stylesheet';tl.href='podcast-thread.css?v=20261122';document.head.appendChild(tl);
           var files=['podcast-sample-data.js?v=20261117','podcast-store.js?v=20261206c','podcast-feed.js?v=20261126-homepage1','podcast-window.js?v=20261127-libraryart1','podcast-player.js?v=20261125','void-podcast-thread.js?v=20261122'],i=0;
           var next=function(){
-            if(i>=files.length){resolve();return;}
+            if(settled)return;
+            if(i>=files.length){settled=true;setPodcastLoaderState('ready');resolve();return;}
             var s=document.createElement('script');s.src=files[i++];
             s.onload=next;
-            s.onerror=function(){reject(new Error('Podcast window failed to load'));};
+            s.onerror=function(){if(settled)return;settled=true;setPodcastLoaderState('failed');reject(new Error('Podcast window failed to load'));};
             document.head.appendChild(s);
           };
           next();

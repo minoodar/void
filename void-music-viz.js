@@ -599,6 +599,7 @@
      حلقه اجرا نمی‌شود (نه rAF، نه تایمر). بیرون از Motion-Reduce هرگز صدا نمی‌کند. */
   function paintSceneStill() {
     if (!CFG.scene || V.playing || V.running || !VM.isOpen() || document.hidden || !reduced()) return false;
+    if (V.gl && typeof V.gl.isContextLost === 'function' && V.gl.isContextLost()) return false;
     if (!V.ok && !initGL()) return false;
     V.vstate = visualState();
     const idle = V.vstate === 'idle';
@@ -614,6 +615,7 @@
   /* §IDLE بیدار-کنندهٔ حالت: حلقهٔ رندر در idleِ معمولی خودش می‌ایستد (و باید بایستد). تنها جایی
      که می‌تواند دوباره بیدارش کند، همان تیکِ ۳ ثانیه‌ایِ از-پیش-موجود است — تایمرِ تازه نمی‌سازیم. */
   function idleHaloCheck() {
+    refreshIdleTulipPlayback();
     V.idleWhy = idleAudioEval();
     const on = V.idleWhy === 'audio_only_source';
     V.idleAudio = on;
@@ -1521,6 +1523,79 @@
   let G = null;   // منابعِ GL
 
   /* ---------- مدیرِ کیفیت/منابع ---------- */
+  const IDLE_TULIP_CFG = { maxPoints: 2400, orbitDots: 260, maxFps: 24, fadeInMs: 900, fadeOutMs: 280 };
+  const IDLE_TULIP_SESSION_SEED = (function () {
+    try { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] / 4294967296; }
+    catch (e) { return Math.random(); }
+  })();
+  function idleTulipGeometry(width, height) {
+    const geomPx = Math.min(width, height * 0.88);
+    const pointScale = Math.max(1, Math.min(3, geomPx / 390));
+    return { geomPx: geomPx, pointScale: pointScale };
+  }
+  function idleTulipTime(reducedMotion, nowS) {
+    return reducedMotion ? 0 : nowS;
+  }
+  const IDLE_TULIP_STATE = { music: 'unknown', podcast: 'unknown', eligible: false, target: 0, from: 0, fade: 0, startedAt: 0, duration: IDLE_TULIP_CFG.fadeInMs, lastDraw: -Infinity, draws: 0 };
+  function idleTulipAllows(musicStatus, podcastStatus) {
+    return musicStatus === 'stopped' && podcastStatus === 'stopped';
+  }
+  function idleTulipPodcastStatus(flag, owner, player, loaderState) {
+    if (flag === false) return owner === 'guest' ? 'unknown' : 'stopped';
+    if (owner === 'guest') return 'unknown';
+    if (loaderState === 'not-loaded') return 'stopped';
+    if (loaderState !== 'ready') return 'unknown';
+    if (!player || typeof player.getState !== 'function') return 'unknown';
+    try {
+      const state = player.getState();
+      if (!state || typeof state.playing !== 'boolean' || state.loading === true || (state.active === false && state.playing)) return 'unknown';
+      return state.playing ? 'playing' : 'stopped';
+    } catch (e) { return 'unknown'; }
+  }
+  function idleTulipSnapshot() {
+    let music = 'unknown', podcast = 'unknown', owner = null;
+    try { const ms = VM.getState && VM.getState(); if (ms && typeof ms.playing === 'boolean') music = ms.playing ? 'playing' : 'stopped'; } catch (e) {}
+    try { owner = VM.sessionOwner ? VM.sessionOwner() : null; } catch (e) {}
+    podcast = idleTulipPodcastStatus(window.__VOID_PODCAST_FLAG__, owner, window.VoidPodcastPlayer, window.__VOID_PODCAST_LOADER_STATE__);
+    return { music: music, podcast: podcast };
+  }
+  function idleTulipFadeAt(now) {
+    const t = IDLE_TULIP_STATE.duration > 0 ? clamp((now - IDLE_TULIP_STATE.startedAt) / IDLE_TULIP_STATE.duration, 0, 1) : 1;
+    const eased = 1 - Math.pow(1 - t, 3);
+    IDLE_TULIP_STATE.fade = t >= 1 ? IDLE_TULIP_STATE.target : IDLE_TULIP_STATE.from + (IDLE_TULIP_STATE.target - IDLE_TULIP_STATE.from) * eased;
+    return IDLE_TULIP_STATE.fade;
+  }
+  function refreshIdleTulipPlayback() {
+    const now = performance.now(), previous = IDLE_TULIP_STATE.eligible;
+    const state = idleTulipSnapshot();
+    const eligible = idleTulipAllows(state.music, state.podcast) && VM.isOpen() && !document.hidden;
+    IDLE_TULIP_STATE.music = state.music; IDLE_TULIP_STATE.podcast = state.podcast;
+    IDLE_TULIP_STATE.fade = idleTulipFadeAt(now);
+    if (eligible !== (IDLE_TULIP_STATE.target === 1)) {
+      IDLE_TULIP_STATE.from = IDLE_TULIP_STATE.fade;
+      IDLE_TULIP_STATE.target = eligible ? 1 : 0;
+      IDLE_TULIP_STATE.startedAt = now;
+      IDLE_TULIP_STATE.duration = reduced() ? 0 : (eligible ? IDLE_TULIP_CFG.fadeInMs : IDLE_TULIP_CFG.fadeOutMs);
+      if (IDLE_TULIP_STATE.duration === 0) IDLE_TULIP_STATE.fade = IDLE_TULIP_STATE.target;
+    }
+    if (reduced() && IDLE_TULIP_STATE.fade !== IDLE_TULIP_STATE.target) {
+      IDLE_TULIP_STATE.from = IDLE_TULIP_STATE.target;
+      IDLE_TULIP_STATE.duration = 0;
+      IDLE_TULIP_STATE.fade = IDLE_TULIP_STATE.target;
+    }
+    IDLE_TULIP_STATE.eligible = eligible;
+    if (previous !== eligible) { Q.scaleDirty = true; Q.scaleCooldown = 0; }
+    if ((eligible || IDLE_TULIP_STATE.fade > 0.001) && VM.isOpen() && !document.hidden) {
+      if (!V.ok && eligible && !V.dead) initGL();
+      if (V.ok && !V.running && !reduced()) startLoop();
+    }
+    return eligible;
+  }
+  function pickScaleForRender() {
+    const scale = pickScale();
+    return IDLE_TULIP_STATE.eligible ? Math.min(scale, 1.0) : scale;
+  }
+
   function tierCfg(t) { return QLV[Math.max(0, Math.min(2, t | 0))]; }
   function minTier() { return SND.vq === 'high' ? 1 : 0; }
   function maxTier() { return SND.vq === 'low' ? 0 : 2; }
@@ -1555,7 +1630,7 @@
   function applyRenderScale(now) {
     if (!V.ok || !Q.scaleDirty || now < Q.scaleCooldown) return;
     Q.scaleDirty = false;
-    const rs = pickScale();
+    const rs = pickScaleForRender();
     if (Math.abs(rs - V.rs) < 0.035) { Q.scaleCooldown = now + 1200; return; }
     sizeTarget(rs);
     Q.scaleCooldown = now + 3000;
@@ -2182,6 +2257,124 @@ void main(){
 }`;
 
   // §ENCHANT اژدهای خفته: پیچِ مارپیچیِ کوچکِ کهربایی-گرم + اخگر + ذراتِ ریز + دو موجِ شوکِ بیدارشدن. فقط بیرونِ کره (d>1) می‌کشد.
+  const VS_IDLE_TULIP = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in float aIdx;
+uniform vec2 uRes, uCenter;
+uniform float uTime, uFade, uSeed;
+uniform float uGeomScale, uPointScale;
+uniform int uLayer;
+out float vAlpha, vHueMix;
+float hash11(float p){
+  p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p);
+}
+void main(){
+  if (uFade <= 0.001){ gl_Position = vec4(2.0); gl_PointSize = 0.0; vAlpha = 0.0; vHueMix = 0.0; return; }
+  float asp = uRes.x / max(uRes.y, 1.0);
+  float scaleK = uGeomScale / max(uRes.x, 1.0);
+  float n1 = hash11(aIdx + uSeed * 13.7), n2 = hash11(aIdx * 1.73 + uSeed * 29.3), n3 = hash11(aIdx * 3.17 + uSeed * 7.1);
+  vec2 clipCenter = vec2(uCenter.x * 2.0 - 1.0, uCenter.y * 2.0 - 1.0);
+  if (uLayer == 1){
+    float ang = aIdx * 2.39996323 + uTime * (0.14 + 0.08 * n2) + n1 * 6.28318;
+    float asym = 1.0 + 0.12 * sin(ang * 3.0 + uSeed) + 0.07 * cos(ang * 5.0 - uTime * 0.25);
+    float rad = (0.075 + 0.085 * pow(n2, 0.7)) * asym + 0.012 * sin(uTime * 1.3 + aIdx * 0.4);
+    vec2 p = clipCenter + vec2(cos(ang), sin(ang) * asp) * rad * 2.0 * scaleK;
+    gl_Position = vec4(p, 0.0, 1.0);
+    gl_PointSize = clamp((1.6 + 2.4 * n3) * uFade * uPointScale, 0.0, 5.0 * uPointScale);
+    vAlpha = (0.35 + 0.55 * n1) * uFade; vHueMix = n3;
+    return;
+  }
+  // Organ-based wild tulip geometry (uLayer == 0): 5 primary petals + 5 phase-offset sepals
+  float totalN = 2400.0;
+  float baseRot = uSeed * 6.2831853 + uTime * 0.004;
+  bool isSepal = mod(aIdx, 5.0) < 1.0; // ~20% sepals, ~80% primary petals
+  float organCount = 5.0;
+  float organIdx = mod(floor(aIdx * 0.61803399 * organCount + n1 * 1.7), organCount);
+  float organHash = hash11(organIdx * 19.31 + uSeed * 41.7 + (isSepal ? 7.3 : 1.9));
+  float organHash2 = hash11(organIdx * 37.13 + uSeed * 17.9 + (isSepal ? 3.1 : 9.7));
+  // Progress from base (0) to elongated pointed tip (1)
+  float s = pow(fract(aIdx * 0.75487767 + n2 * 0.37), 0.72);
+  // Concentrate points on outer petal rims and subtle longitudinal veins; keep interior sparse
+  float roleSel = fract(n1 * 7.919 + n3 * 3.131);
+  float uLocal; // -1..1 across petal width
+  bool isRimOrVein = false;
+  if (roleSel < 0.60) {
+    // Crisp outer boundary rim
+    float side = (n3 < 0.5) ? -1.0 : 1.0;
+    uLocal = side * (0.86 + 0.14 * fract(n1 * 13.7));
+    isRimOrVein = true;
+  } else if (roleSel < 0.96) {
+    // Longitudinal veins (-0.48, 0.0, +0.48)
+    float vPick = floor(fract(n2 * 11.3) * 3.0) - 1.0; // -1, 0, 1
+    uLocal = vPick * 0.48 + (n3 - 0.5) * 0.10;
+    isRimOrVein = true;
+  } else {
+    // Sparse interior dust
+    uLocal = (n3 * 2.0 - 1.0) * 0.72;
+  }
+  // Asymmetric angular spacing & gentle breathing
+  float sectorStep = 6.2831853 / organCount;
+  float organJitter = (organHash - 0.5) * 0.34 + 0.012 * sin(uTime * 0.06 + organIdx * 1.7 + uSeed * 5.0);
+  float phaseOffset = isSepal ? (sectorStep * 0.52 + (organHash2 - 0.5) * 0.14) : 0.0;
+  float centerAng = baseRot + organIdx * sectorStep + organJitter + phaseOffset;
+  // Wild tulip silhouette: broad lower-mid belly tapering into an elongated acuminate tip
+  float belly = sin(pow(s, 0.68) * 3.14159265);
+  float tipTaper = pow(max(0.0, 1.0 - s), 0.55);
+  float halfWidth = (isSepal ? 0.24 : 0.33) * (0.28 + 0.88 * belly) * tipTaper + 0.015 * (1.0 - s);
+  // Subtle tip hook / natural asymmetry per petal
+  float tipHook = (organHash2 - 0.5) * 0.24 * pow(s, 1.85) + 0.010 * sin(uTime * 0.07 + organIdx * 2.3) * pow(s, 1.5);
+  float ang = centerAng + uLocal * halfWidth + tipHook;
+  // Distinct lengths per petal & sepal around the central dark eye
+  float innerHole = 0.095;
+  float lenScale = isSepal
+    ? (0.25 + 0.10 * organHash)
+    : (0.31 + 0.14 * organHash);
+  float breath = 0.004 * sin(uTime * 0.12 + organIdx * 1.3 + s * 2.5);
+  // Slight edge-cupping along petal rim
+  float cup = 1.0 - 0.06 * uLocal * uLocal * (1.0 - s);
+  float r = innerHole + pow(s, 0.86) * lenScale * cup + breath;
+  vec2 pos = clipCenter + vec2(cos(ang), sin(ang) * asp) * max(r, innerHole) * 2.0 * scaleK;
+  float t = s;
+  float structureBoost = isSepal ? (isRimOrVein ? 0.58 : 0.34) : (isRimOrVein ? 1.24 : 0.85);
+  float outerSustain = smoothstep(0.0, 0.14, t) * (1.0 - 0.42 * smoothstep(0.88, 1.0, t));
+  gl_Position = vec4(pos, 0.0, 1.0);
+  gl_PointSize = clamp((1.65 + 2.35 * n2 * (0.55 + 0.45 * t)) * (isRimOrVein ? 1.12 : 0.85) * uFade * uPointScale, 0.0, 4.8 * uPointScale);
+  float petalBaseLift = isSepal ? 0.0 : 0.16 * (1.0 - smoothstep(0.0, 0.48, t));
+  vAlpha = (0.24 + 0.48 * n1) * structureBoost * (0.82 + 0.28 * outerSustain) * (0.90 + 0.10 * sin(uTime * 0.35 + aIdx * 0.9 + n2 * 6.28)) * (1.0 + petalBaseLift) * uFade;
+  vHueMix = clamp(t * 0.56 + 0.22 * n3, 0.0, 0.82);
+}`;
+  const FS_IDLE_TULIP = `#version 300 es
+precision highp float;
+precision highp int;
+in float vAlpha, vHueMix;
+uniform int uLayer;
+uniform vec2 uRes, uCenter;
+uniform float uHoleRadiusPx;
+out vec4 fragColor;
+void main(){
+  if (vAlpha <= 0.002) discard;
+  // Match the actual horizon radius in drawing-buffer pixels. Discard fragments
+  // here so points cannot blend over the black-hole surface, regardless of draw order.
+  if (distance(gl_FragCoord.xy, uCenter * uRes) <= uHoleRadiusPx + 1.0) discard;
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float d2 = dot(c, c);
+  if (d2 > 1.0) discard;
+  float softDot = exp(-d2 * 3.0);
+  if (uLayer == 1){
+    vec3 col = mix(vec3(0.42, 0.04, 0.05), vec3(0.92, 0.18, 0.11), smoothstep(0.0, 0.7, vHueMix));
+    col = mix(col, vec3(1.00, 0.42, 0.20), smoothstep(0.7, 1.0, vHueMix));
+    float alpha = vAlpha * softDot;
+    fragColor = vec4(col * alpha, alpha);
+    return;
+  }
+  vec3 col = mix(vec3(0.26, 0.026, 0.038), vec3(0.64, 0.085, 0.072), smoothstep(0.04, 0.62, vHueMix));
+  col = mix(col, vec3(0.74, 0.24, 0.12), smoothstep(0.62, 0.90, vHueMix));
+  col *= 1.12;
+  float alpha = clamp(vAlpha * 0.86 * softDot, 0.0, 0.78);
+  fragColor = vec4(col * alpha, alpha);
+}`;
+
   const FS_ENCHANT = `#version 300 es
 precision highp float;
 uniform vec2 uCanvas; uniform float uPx; uniform vec2 uCenter; uniform float uScale, uHoleR;
@@ -2322,6 +2515,80 @@ void main(){
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     const u = {}; names.forEach(function (n) { u[n] = gl.getUniformLocation(p, n); });
     return { p: p, u: u };
+  }
+
+  function createIdleTulipRenderer(gl) {
+    if (!gl || (gl.isContextLost && gl.isContextLost())) throw new Error('Idle Tulip WebGL context unavailable');
+    let prog = null, vao = null, vbo = null, disposed = false, vs = null, fs = null;
+    const oldVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), oldArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+    function compile(type, source, label) {
+      const sh = gl.createShader(type);
+      if (!sh) throw new Error(label + ' shader allocation failed');
+      gl.shaderSource(sh, source); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh) || 'no shader info log'; gl.deleteShader(sh);
+        throw new Error(label + ' shader compile failed: ' + log);
+      }
+      return sh;
+    }
+    try {
+      vs = compile(gl.VERTEX_SHADER, VS_IDLE_TULIP, 'Idle Tulip vertex');
+      fs = compile(gl.FRAGMENT_SHADER, FS_IDLE_TULIP, 'Idle Tulip fragment');
+      prog = gl.createProgram();
+      if (!prog) throw new Error('Idle Tulip program allocation failed');
+      gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+      gl.deleteShader(vs); vs = null; gl.deleteShader(fs); fs = null;
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('Idle Tulip program link failed: ' + (gl.getProgramInfoLog(prog) || 'no program info log'));
+      vao = gl.createVertexArray(); vbo = gl.createBuffer();
+      if (!vao || !vbo) throw new Error('Idle Tulip VAO/buffer allocation failed');
+      const indices = new Float32Array(IDLE_TULIP_CFG.maxPoints);
+      for (let i = 0; i < indices.length; i++) indices[i] = i;
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 0, 0);
+      const loc = function (name) { return gl.getUniformLocation(prog, name); };
+      const L = { uRes: loc('uRes'), uCenter: loc('uCenter'), uHoleRadiusPx: loc('uHoleRadiusPx'), uTime: loc('uTime'), uFade: loc('uFade'), uSeed: loc('uSeed'), uGeomScale: loc('uGeomScale'), uPointScale: loc('uPointScale'), uLayer: loc('uLayer') };
+      Object.keys(L).forEach(function (key) { if (L[key] === null) throw new Error('Idle Tulip uniform missing: ' + key); });
+      gl.bindVertexArray(oldVao); gl.bindBuffer(gl.ARRAY_BUFFER, oldArrayBuffer);
+      return {
+        render: function (width, height, centerX, centerY, holeRadiusPx, time, fade, tier) {
+          if (disposed || fade <= 0.001 || !(width > 0 && height > 0) || !(holeRadiusPx >= 0) || (gl.isContextLost && gl.isContextLost())) return false;
+          const q = tier <= 0 ? 0.45 : tier === 1 ? 0.70 : 1;
+          const geom = idleTulipGeometry(width, height);
+          const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM), boundVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+          const blendEnabled = gl.isEnabled(gl.BLEND);
+          const srcRgb = gl.getParameter(gl.BLEND_SRC_RGB), dstRgb = gl.getParameter(gl.BLEND_DST_RGB);
+          const srcAlpha = gl.getParameter(gl.BLEND_SRC_ALPHA), dstAlpha = gl.getParameter(gl.BLEND_DST_ALPHA);
+          const eqRgb = gl.getParameter(gl.BLEND_EQUATION_RGB), eqAlpha = gl.getParameter(gl.BLEND_EQUATION_ALPHA);
+          try {
+            gl.useProgram(prog); gl.bindVertexArray(vao); gl.enable(gl.BLEND);
+            gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.uniform2f(L.uRes, width, height); gl.uniform2f(L.uCenter, centerX, centerY);
+            gl.uniform1f(L.uHoleRadiusPx, holeRadiusPx); gl.uniform1f(L.uTime, time);
+            gl.uniform1f(L.uFade, fade); gl.uniform1f(L.uSeed, IDLE_TULIP_SESSION_SEED);
+            gl.uniform1f(L.uGeomScale, geom.geomPx); gl.uniform1f(L.uPointScale, geom.pointScale);
+            gl.uniform1i(L.uLayer, 0); gl.drawArrays(gl.POINTS, 0, Math.round(IDLE_TULIP_CFG.maxPoints * q));
+            gl.uniform1i(L.uLayer, 1); gl.drawArrays(gl.POINTS, 0, Math.round(IDLE_TULIP_CFG.orbitDots * q));
+            return true;
+          } finally {
+            gl.bindVertexArray(boundVao); gl.useProgram(oldProgram);
+            gl.blendEquationSeparate(eqRgb, eqAlpha); gl.blendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            if (blendEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+          }
+        },
+        dispose: function (skipContextCalls) {
+          if (disposed) return;
+          disposed = true;
+          if (skipContextCalls || (gl.isContextLost && gl.isContextLost())) { vbo = vao = prog = null; return; }
+          if (vbo) gl.deleteBuffer(vbo); if (vao) gl.deleteVertexArray(vao); if (prog) gl.deleteProgram(prog);
+          vbo = vao = prog = null;
+        }
+      };
+    } catch (e) {
+      try { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); if (vbo) gl.deleteBuffer(vbo); if (vao) gl.deleteVertexArray(vao); if (prog) gl.deleteProgram(prog); } catch (ignored) {}
+      try { gl.bindVertexArray(oldVao); gl.bindBuffer(gl.ARRAY_BUFFER, oldArrayBuffer); } catch (ignored) {}
+      throw e;
+    }
   }
 
   function buildCosmicPoints() {
@@ -2481,7 +2748,15 @@ void main(){
         try { if (VM.setVisualMode) VM.setVisualMode('lightweight'); } catch (er) {}
         setTimeout(guard(function () {
           teardownGL(); V.dead = false; V.visualFailure = '';
-          if (V.playing && VM.isOpen() && initGL()) startLoop();
+          refreshIdleTulipPlayback();
+          if (VM.isOpen() && (V.playing || IDLE_TULIP_STATE.eligible || IDLE_TULIP_STATE.fade > 0.001)) {
+            if (V.playing || !reduced()) {
+              if (!V.ok && initGL()) startLoop(); else if (V.ok) startLoop();
+            } else {
+              if (!V.ok) initGL();
+              paintSceneStill();
+            }
+          }
         }, 'to:ctx-restore-400ms'), 400);
       });
 
@@ -2495,6 +2770,8 @@ void main(){
       G.hor = program(gl, VS_TRI, FS_HORIZON, ['uCanvas', 'uPx', 'uCenter', 'uScale', 'uHoleR', 'uLevel', 'uLum', 'uTime', 'uEnergy', 'uBass', 'uFlare', 'uAxis', 'uTint', 'uArt', 'uArtAmt', 'uArtDim']);
     } catch (e) { failVisualizer('WebGL setup or shader failure', e); return false; }
     // §ENCHANT برنامهٔ شیدرِ هاله در try جدا: اگر روی یک GPU کامپایل نشد، فقط همین افکت خاموش می‌شود
+    try { G.idleTulip = createIdleTulipRenderer(V.gl); }
+    catch (e) { G.idleTulip = null; try { console.error('[Idle Tulip] renderer initialization failed', e); } catch (ignored) {} }
     try { G.ench = !CFG.enchant ? null : program(V.gl, VS_TRI, FS_ENCHANT, ['uCanvas', 'uPx', 'uCenter', 'uScale', 'uHoleR', 'uTime', 'uFlow', 'uAura', 'uSwell', 'uSqueeze', 'uR1', 'uA1', 'uR2', 'uA2']); } catch (e) { G.ench = null; }
     try {
       const gl = V.gl;
@@ -2632,7 +2909,7 @@ void main(){
     if (!V.ok) return;
     if (V.entrance.pending || V.entrance.active) cancelTitleEntrance(true);
     V.vw = window.innerWidth; V.vh = window.innerHeight;
-    sizeTarget(pickScale());
+    sizeTarget(pickScaleForRender());
     Q.scaleDirty = false;
     Q.scaleCooldown = performance.now() + 1500;
     Q.grace = performance.now() + 2500;
@@ -2649,6 +2926,7 @@ void main(){
 
   function teardownGL() {
     if (V.canvas) V.canvas.__vmRetiring = true;
+    try { if (G && G.idleTulip) { G.idleTulip.dispose(!V.gl || (V.gl.isContextLost && V.gl.isContextLost())); G.idleTulip = null; } } catch (e) {}
     try { if (V.gl) { const x = V.gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); } } catch (e) {}
     try { if (V.canvas && V.canvas.parentNode) V.canvas.parentNode.removeChild(V.canvas); } catch (e) {}
     V.canvas = null; V.gl = null; V.ok = false; G = null;
@@ -3530,7 +3808,7 @@ void main(){
         gl.uniform1f(u.uPhase, V.phase + V.track * 3.1);
         const revBase = Math.max(Lg * 1.4 - 0.1, 0);
         gl.uniform1f(u.uReveal, lerp(revBase, Math.max(revBase, 1.35), revealForce));   // all rings stay lit in the tunnel (now with a continuous ramp, not a jump)
-        gl.uniform1f(u.uLum, V.L.lum); gl.uniform1f(u.uTime, nowS % 6000);
+        gl.uniform1f(u.uLum, V.L.lum); gl.uniform1f(u.uTime, rm ? 0 : nowS % 6000);
         gl.uniform1f(u.uPulseR, 0.12 + 0.95 * pp); gl.uniform1f(u.uPulseA, pp < 1 ? V.pulse.amp * Math.pow(1 - pp, 1.5) : 0);
         const baseDim = clamp(0.45 + 0.55 * V.scale / 700, 0.45, 1);
         gl.uniform1f(u.uDim, Math.max(baseDim, tunnelMode ? 0.95 * dive : 0));
@@ -3618,6 +3896,22 @@ void main(){
       }
     }
 
+    const tulipFade = idleTulipFadeAt(nowS * 1000);
+    if (G.idleTulip && tulipFade > 0.001 && (rm || nowS * 1000 - IDLE_TULIP_STATE.lastDraw >= 1000 / IDLE_TULIP_CFG.maxFps)) {
+      const centerX = (V.cx * V.rs) / V.W;
+      const centerY = (V.H - V.cy * V.rs) / V.H;
+      const holeRadiusPx = HOLE_R * sceneScale * V.rs;
+      try {
+        if (G.idleTulip.render(V.W, V.H, centerX, centerY, holeRadiusPx, idleTulipTime(rm, nowS), tulipFade, Q.tier)) {
+          IDLE_TULIP_STATE.lastDraw = nowS * 1000; IDLE_TULIP_STATE.draws += 2;
+        }
+      } catch (e) {
+        try { G.idleTulip.dispose(false); } catch (ignored) {}
+        G.idleTulip = null;
+        try { console.error('[Idle Tulip] render failed; feature disabled for this context', e); } catch (ignored) {}
+      }
+    }
+
     if ((V.powder.on || V.entrance.active) && V.powder.n > 0) {
       const w = G.pow.u;
       const entering = V.entrance.active && !V.powder.on;
@@ -3653,10 +3947,13 @@ void main(){
   function frame(now) {
     V.raf = 0;
     if (!V.running) return;
+    // context recovery is owned by the canvas's webglcontextlost listener; drawing on a lost context would trip failVisualizer first
+    if (V.gl && typeof V.gl.isContextLost === 'function' && V.gl.isContextLost()) { stopLoop(false); return; }
     const rm = reduced();
     // §IDLE هاله «سریع» نیست: با idleX بالا همان fpsِ آرامِ حالتِ سکوت را نگه می‌داریم (کم‌مصرف)
     const fast = !rm && (V.stage === 'galaxy' || V.dive > 0.05 || V.powder.on || V.entrance.active) && !(CFG.idleHalo && V.idleX > 0.5);
-    const minDt = 1000 / (rm ? CFG.reducedFps : (fast ? CFG.galaxyFps : Q.calm));
+    const baseMinDt = 1000 / (rm ? CFG.reducedFps : (fast ? CFG.galaxyFps : Q.calm));
+    const minDt = IDLE_TULIP_STATE.eligible ? Math.max(baseMinDt, 1000 / IDLE_TULIP_CFG.maxFps) : baseMinDt;
     const dtMs = now - V.last;
     if (dtMs < minDt - 3) { V.raf = requestAnimationFrame(frameG); return; }
     V.last = now;
@@ -3696,7 +3993,7 @@ void main(){
     /* §SCENE: درِ فریز باید صحنه را هم ببیند، وگرنه در لحظهٔ رفتنِ پخش (idleX هنوز صفر و
        Lg روی holeRest) حلقه می‌ایستد و یک فریمِ مرده جای نفسِ آهستهٔ هاله را می‌گیرد. */
     const sceneOn = sceneWanted();
-    if (!V.playing && settledCalm && !(CFG.idleHalo && V.idleAudio) && !sceneOn && !V.art.on) {
+    if (!V.playing && !IDLE_TULIP_STATE.eligible && IDLE_TULIP_STATE.fade <= 0.001 && settledCalm && !(CFG.idleHalo && V.idleAudio) && !sceneOn && !V.art.on) {
       stopLoop(false);                                           // آخرین فریم (سیاه‌چاله‌ی کم‌نور) روی صفحه می‌ماند؛ دیگر هیچ پردازشی نیست
       try { const au = VM.getAudio(); if (A.ok && A.ctx.state === 'running' && au && !playSignal(au) && suspendAllowed(au)) A.ctx.suspend(); } catch (e) {}
       if (V.hudOn) updateHud(now);
@@ -3782,6 +4079,7 @@ void main(){
     V.powder.key = '';
   }
   window.addEventListener('voidmusic:track', function (e) {
+    idleHaloCheck();
     cancelStarFlight();
     // §SHOW عنوانِ گزارش‌شده-only-for-seed: همان آهنگ ⇒ همان seed ⇒ همان پالت/روایت (بی‌تحلیلِ صدا)
     if (e.detail && typeof e.detail.title === 'string') V.show.title = e.detail.title;
@@ -4007,7 +4305,34 @@ void main(){
     }
   });
 
+  window.addEventListener('podcast:playing', function () { idleHaloCheck(); });
+  window.addEventListener('podcast:episode', function () { idleHaloCheck(); });
+  window.addEventListener('podcast:loaderstate', function () { idleHaloCheck(); });
+  window.addEventListener('voidmusic:ownerchange', function () { idleHaloCheck(); });
+  window.addEventListener('visibilitychange', function () { idleHaloCheck(); });
+  function onReducedMotionChange() {
+    refreshIdleTulipPlayback();
+    if (!VM.isOpen() || document.hidden) return;
+    if (reduced()) {
+      if (V.playing) return;
+      if (V.running) stopLoop(false);
+      if (!V.ok && !V.dead) initGL();
+      paintSceneStill();
+    } else if (IDLE_TULIP_STATE.eligible) {
+      if (!V.ok && !V.dead) initGL();
+      if (V.ok && !V.running && !reduced()) startLoop();
+    }
+  }
+  try {
+    const rmQuery = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+    if (rmQuery) {
+      if (rmQuery.addEventListener) rmQuery.addEventListener('change', onReducedMotionChange);
+      else if (rmQuery.addListener) rmQuery.addListener(onReducedMotionChange);
+    }
+  } catch (e) {}
+
   window.addEventListener('voidmusic:mode', function (e) {
+    refreshIdleTulipPlayback();
     if (e.detail && e.detail.open) {
       clearTimeout(V.tdT);
       if (V.ok) { try { resizeGL(); } catch (er) { failVisualizer('framebuffer resize failure', er); } } // اگر context هنوز زنده است، همان را به‌کار ببر (ورودِ فوری، بدونِ کامپایلِ دوبارهٔ شیدرها)
@@ -4099,6 +4424,7 @@ void main(){
       return { playing: V.playing, running: V.running, ok: V.ok, stage: V.stage, frames: V.frames, fps: V.fps,
         elapsed: V.opening.elapsed, progress: V.opening.progress, dive: V.dive, started: V.opening.started,
         aok: A.ok, actx: A.ok ? A.ctx.state : A.state, audioPaused: a ? !!a.paused : null, signal: playSignal(a), web: webApi.diagnostics(),
+        idleTulip: { music: IDLE_TULIP_STATE.music, podcast: IDLE_TULIP_STATE.podcast, eligible: IDLE_TULIP_STATE.eligible, fade: idleTulipFadeAt(performance.now()), draws: IDLE_TULIP_STATE.draws, rendererReady: !!(G && G.idleTulip) },
         analysis: FEAT.quality, energy: FEAT.energy, onset: FEAT.onset,
         audioTime: a && isFinite(a.currentTime) ? a.currentTime : null, audioDur: a && isFinite(a.duration) ? a.duration : null };
     },
@@ -4119,6 +4445,7 @@ void main(){
     web: webApi,
     _test: { A: A, V: V, FEAT: FEAT, CFG: CFG, BAND_AGC_TARGET: BAND_AGC_TARGET, step: step, analyze: analyze, updateFeatures: updateFeatures, resetTransient: resetTransient, swapSource: swapSource, ensureGraph: ensureGraph, buildGeometry: buildGeometry, splitWeights: splitWeights,
       playSignal: playSignal, tapsSignal: tapsSignal, syncPlay: syncPlay, probeIdle: probeIdle, refreshTaps: refreshTaps, streamInfo: streamInfo, suspendAllowed: suspendAllowed, webWatchNeeded: webWatchNeeded, webWatch: WW, errors: function () { return ERR.ring.slice(); },
+      idleTulipAllows: idleTulipAllows, idleTulipSnapshot: idleTulipSnapshot,
       // §AMBIENT لایه‌ها از همین‌جا در آزمونِ جعبه‌سیاه خوانده می‌شوند (بی‌نیازی به GPU)
       tierEval: tierEval, tierUpdate: tierUpdate, displayEnergy: displayEnergy, ambientEnergy: ambientEnergy,
       // §SHOW کارگردانِ ambient: تابع‌های خالصِ زمان/seed + وضعیتِ نمایش (بی‌نیازی از GPU و از DOM)
