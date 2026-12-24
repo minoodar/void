@@ -26,10 +26,14 @@ podcast directory, while **My library** searches the visitor's subscriptions and
 cached episodes. A result shows its artwork, title, author and a short description;
 Add sends its RSS URL through the existing `void-podcast` Worker, feed parser and
 subscription store. Pasted RSS URLs still use the same direct-add flow.
+If a directory feed URL is stale, Add also tries the listed publisher homepage
+through the Worker’s existing RSS autodiscovery. The result title links to that
+homepage, and the URL is retained on the show when the feed has no site link.
 
 Discovery calls `https://gpodder.net/search.json` from the browser. The service
 allows public, unauthenticated JSON searches with CORS, so this feature adds no
 API secret, D1 table or Worker route. Search terms go to gPodder.net. Directory
 results are a public-catalogue index, not a complete crawl of every podcast site.
-Only feeds accepted by the existing HTTPS-only Worker can be added; insecure or
-unreachable feeds show the existing feed error and are not subscribed.
+Only feeds accepted by the existing HTTPS-only Worker can be added; feeds and
+publisher pages that are both insecure or unreachable show the existing feed
+error and are not subscribed.

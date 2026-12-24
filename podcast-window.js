@@ -468,6 +468,11 @@
     if (/^http:\/\//i.test(s)) { s = 'https://' + s.slice(7); }
     return Feed.safeMediaUrl(s);
   }
+  function directorySiteUrl(raw, feedUrl) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (/^http:\/\//i.test(s)) { s = 'https://' + s.slice(7); }
+    return Feed.safeSiteUrl(s, feedUrl, '');
+  }
   function searchDirectory(query) {
     return new Promise(function (resolve, reject) {
       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -494,6 +499,7 @@
             publisher: Feed.stripHtml(item.author || item.publisher || '').slice(0, 120),
             description: Feed.stripHtml(item.description || '').slice(0, 280),
             feedUrl: feedUrl,
+            homepageUrl: directorySiteUrl(item.website || item.homepage || '', feedUrl),
             artUrl: directoryMediaUrl(item.scaled_logo_url || item.logo_url || item.artUrl || '')
           };
         }).filter(function (item) { return !!item; }).slice(0, DIRECTORY_RESULT_LIMIT);
@@ -686,7 +692,8 @@
     var added = false;
     button.disabled = true;
     button.textContent = 'Adding… · در حال افزودن…';
-    addFeed(result.feedUrl).then(function (parsed) {
+    function finish(parsed) {
+      if (!parsed.show.siteUrl && result.homepageUrl) { parsed.show.siteUrl = result.homepageUrl; }
       var dupe = resolvedDupe(parsed, result.feedUrl);
       if (!store.isSubscribed(parsed.show.id) && !dupe) {
         adoptFeed(parsed);
@@ -699,10 +706,21 @@
         ? 'This podcast is already in your library · این پادکست از قبل در کتابخانه‌تان است'
         : 'Podcast added to your library · پادکست به کتابخانه اضافه شد');
       renderLibrary();
-    }, function (err) {
+    }
+    function failed(err) {
       button.disabled = false;
       button.textContent = 'Try again · تلاش دوباره';
       showNote(Feed.errorText(err && err.code));
+    }
+    addFeed(result.feedUrl).then(finish, function (primaryError) {
+      /* Some directory feed URLs are stale or serve HTML. The Worker already
+         supports RSS autodiscovery from a show homepage, so give that known
+         publisher page the same validated path before surfacing an error. */
+      if (!result.homepageUrl || Feed.normalizeFeedUrl(result.homepageUrl) === Feed.normalizeFeedUrl(result.feedUrl)) {
+        failed(primaryError);
+        return;
+      }
+      addFeed(result.homepageUrl).then(finish, failed);
     });
   }
   function renderDirectoryResults(results, query) {
@@ -729,7 +747,18 @@
       artStyle(art);
       fillArt(art, result.artUrl, directoryInitials(result.title));
       var meta = el('div', 'pw__directory-meta');
-      meta.appendChild(el('h4', 'pw__directory-name', result.title));
+      var name = el('h4', 'pw__directory-name');
+      if (result.homepageUrl) {
+        var link = el('a', 'pw__directory-link', result.title);
+        link.href = result.homepageUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.setAttribute('aria-label', 'Open podcast homepage: ' + result.title);
+        name.appendChild(link);
+      } else {
+        name.textContent = result.title;
+      }
+      meta.appendChild(name);
       if (result.publisher) { meta.appendChild(el('p', 'pw__directory-author', result.publisher)); }
       if (result.description) { meta.appendChild(el('p', 'pw__directory-description', result.description)); }
       var add = el('button', 'pw__directory-add');
