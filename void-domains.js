@@ -679,9 +679,9 @@
         pwPromise=new Promise(function(resolve,reject){
           setPodcastLoaderState('loading');
           var settled=false;
-          var link=document.createElement('link');link.rel='stylesheet';link.href='podcast-window.css?v=20261127-libraryart1';document.head.appendChild(link);
+          var link=document.createElement('link');link.rel='stylesheet';link.href='podcast-window.css?v=20261224-discovery1';document.head.appendChild(link);
           var tl=document.createElement('link');tl.rel='stylesheet';tl.href='podcast-thread.css?v=20261122';document.head.appendChild(tl);
-          var files=['podcast-sample-data.js?v=20261117','podcast-store.js?v=20261206c','podcast-feed.js?v=20261126-homepage1','podcast-window.js?v=20261127-libraryart1','podcast-player.js?v=20261125','void-podcast-thread.js?v=20261122'],i=0;
+          var files=['podcast-sample-data.js?v=20261117','podcast-store.js?v=20261206c','podcast-feed.js?v=20261126-homepage1','podcast-window.js?v=20261224-discovery1','podcast-player.js?v=20261125','void-podcast-thread.js?v=20261122'],i=0;
           var next=function(){
             if(settled)return;
             if(i>=files.length){settled=true;setPodcastLoaderState('ready');resolve();return;}

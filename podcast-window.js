@@ -17,7 +17,10 @@
   var SAVED_ID = 'saved';
   var REFRESH_MS = 30 * 60 * 1000;
   var FETCH_TIMEOUT_MS = 15000;
+  var DIRECTORY_TIMEOUT_MS = 30000;
   var DEFAULT_WORKER = 'https://void-podcast.minoodar.workers.dev';
+  var DIRECTORY_SEARCH = 'https://gpodder.net/search.json';
+  var DIRECTORY_RESULT_LIMIT = 20;
   var store = Store.create();
 
   function el(tag, cls, text) {
@@ -37,6 +40,10 @@
     return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
   }
   function fmtDur(sec) { return Math.max(1, Math.round(sec / 60)) + ' min'; }
+  function directoryInitials(title) {
+    var readable = Feed.stripHtml(title).replace(/[^A-Za-z0-9\u00C0-\uFFFF]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return Feed.initialsOf(readable || title);
+  }
   function isTV() { return document.documentElement.classList.contains('void-tv'); }
   /* Fallback artwork is neutral graphite/silver — never the domain hues. */
   function artStyle(node) {
@@ -282,16 +289,29 @@
 
   /* Library view */
   var libView = el('section', 'pw__view');
+  var searchModes = el('div', 'pw__searchmodes');
+  searchModes.setAttribute('role', 'group');
+  searchModes.setAttribute('aria-label', 'Podcast search scope · محدودهٔ جست‌وجوی پادکست');
+  var discoverModeBtn = el('button', 'pw__searchmode is-active', 'Discover · کشف پادکست');
+  discoverModeBtn.type = 'button';
+  discoverModeBtn.setAttribute('aria-pressed', 'true');
+  var libraryModeBtn = el('button', 'pw__searchmode', 'My library · کتابخانهٔ من');
+  libraryModeBtn.type = 'button';
+  libraryModeBtn.setAttribute('aria-pressed', 'false');
+  searchModes.appendChild(discoverModeBtn); searchModes.appendChild(libraryModeBtn);
   var searchForm = el('form', 'pw__search');
   var searchInput = el('input', 'pw__input');
   searchInput.type = 'text';
   searchInput.dir = 'auto';
-  searchInput.setAttribute('placeholder', 'نشانی RSS را بچسبانید یا جستجو کنید');
-  searchInput.setAttribute('aria-label', 'Add by RSS link · افزودن با نشانی RSS');
+  searchInput.setAttribute('placeholder', 'نام پادکست، موضوع یا سازنده را جست‌وجو کنید');
+  searchInput.setAttribute('aria-label', 'Search podcasts or paste an RSS link · جست‌وجو یا افزودن RSS');
   searchInput.setAttribute('autocomplete', 'off');
-  var addBtn = el('button', 'pw__addbtn', 'Add · افزودن');
+  searchInput.setAttribute('maxlength', '160');
+  var addBtn = el('button', 'pw__addbtn', 'Search · جست‌وجو');
   addBtn.type = 'submit';
   searchForm.appendChild(searchInput); searchForm.appendChild(addBtn);
+  var searchHint = el('p', 'pw__searchhint', 'Search the public directory, or paste an RSS link to add it directly · در فهرست عمومی بگردید یا نشانی RSS را مستقیم اضافه کنید');
+  searchHint.dir = 'auto';
   var searchNote = el('p', 'pw__note');
   searchNote.setAttribute('role', 'status');
   searchNote.dir = 'auto';
@@ -323,7 +343,8 @@
   fileInput.accept = '.opml,.xml,text/xml';
   fileInput.hidden = true;
   opmlRow.appendChild(exportBtn); opmlRow.appendChild(importBtn); opmlRow.appendChild(fileInput);
-  libView.appendChild(searchForm); libView.appendChild(searchNote); libView.appendChild(previewBox);
+  libView.appendChild(searchModes); libView.appendChild(searchForm); libView.appendChild(searchHint);
+  libView.appendChild(searchNote); libView.appendChild(previewBox);
   libView.appendChild(newSection); libView.appendChild(newRow);
   libView.appendChild(savedSection); libView.appendChild(savedRow);
   libView.appendChild(mySection); libView.appendChild(grid); libView.appendChild(opmlRow);
@@ -376,7 +397,7 @@
   }
 
   /* ---- state ---- */
-  var view = 'library', currentShowId = null, showOpener = null, returnFocus = null, fallbackOpen = false;
+  var view = 'library', searchMode = 'discover', currentShowId = null, showOpener = null, returnFocus = null, fallbackOpen = false;
   var preview = null, busy = false, importing = false, refreshing = false;
   var confirming = false, confirmTimer = 0;
 
@@ -399,6 +420,32 @@
     searchNote.textContent = text;
     searchNote.hidden = false;
   }
+  function updateSearchAction() {
+    var isUrl = !!Feed.looksLikeUrl(searchInput.value);
+    addBtn.textContent = isUrl ? 'Add RSS · افزودن RSS' : 'Search · جست‌وجو';
+  }
+  function setSearchMode(mode) {
+    if (busy) { return; }
+    searchMode = mode === 'library' ? 'library' : 'discover';
+    discoverModeBtn.className = 'pw__searchmode' + (searchMode === 'discover' ? ' is-active' : '');
+    libraryModeBtn.className = 'pw__searchmode' + (searchMode === 'library' ? ' is-active' : '');
+    discoverModeBtn.setAttribute('aria-pressed', searchMode === 'discover' ? 'true' : 'false');
+    libraryModeBtn.setAttribute('aria-pressed', searchMode === 'library' ? 'true' : 'false');
+    searchInput.setAttribute('placeholder', searchMode === 'discover'
+      ? 'نام پادکست، موضوع یا سازنده را جست‌وجو کنید'
+      : 'جست‌وجو در پادکست‌ها و قسمت‌های من');
+    searchHint.textContent = searchMode === 'discover'
+      ? 'Search the public directory, or paste an RSS link to add it directly · در فهرست عمومی بگردید یا نشانی RSS را مستقیم اضافه کنید'
+      : 'Search your subscriptions and cached episodes · در اشتراک‌ها و قسمت‌های ذخیره‌شدهٔ خودتان بگردید';
+    updateSearchAction();
+    preview = null;
+    renderPreview();
+    searchNote.hidden = true;
+    searchInput.focus();
+  }
+  discoverModeBtn.addEventListener('click', function () { setSearchMode('discover'); });
+  libraryModeBtn.addEventListener('click', function () { setSearchMode('library'); });
+  searchInput.addEventListener('input', updateSearchAction);
   function resetConfirm() {
     confirming = false;
     if (confirmTimer) { clearTimeout(confirmTimer); confirmTimer = 0; }
@@ -408,6 +455,57 @@
   function feedBase() {
     var cfg = window.VoidPodcastDevConfig;
     return (cfg && typeof cfg.feedWorker === 'string' && cfg.feedWorker) || DEFAULT_WORKER;
+  }
+  /* Public discovery is a lightweight directory lookup. Feed contents still
+     pass through the existing Worker before they may enter the library. */
+  function directoryFeedUrl(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (/^http:\/\//i.test(s)) { s = 'https://' + s.slice(7); }
+    return Feed.safeFeedUrl(s);
+  }
+  function directoryMediaUrl(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (/^http:\/\//i.test(s)) { s = 'https://' + s.slice(7); }
+    return Feed.safeMediaUrl(s);
+  }
+  function searchDirectory(query) {
+    return new Promise(function (resolve, reject) {
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = setTimeout(function () { if (ctrl) { ctrl.abort(); } }, DIRECTORY_TIMEOUT_MS);
+      var url = DIRECTORY_SEARCH + '?q=' + encodeURIComponent(query) + '&number=' + DIRECTORY_RESULT_LIMIT + '&scale_logo=192';
+      var opts = { method: 'GET', headers: { Accept: 'application/json' } };
+      if (ctrl) { opts.signal = ctrl.signal; }
+      fetch(url, opts).then(function (res) {
+        if (!res.ok) { throw { code: 'directory-unavailable' }; }
+        return res.json();
+      }).then(function (raw) {
+        if (!Array.isArray(raw)) { throw { code: 'directory-unavailable' }; }
+        var seen = Object.create(null);
+        var results = raw.map(function (item) {
+          if (!item || typeof item !== 'object') { return null; }
+          var title = Feed.stripHtml(item.title || '');
+          var feedUrl = directoryFeedUrl(item.url || item.feed_url || '');
+          if (!title || !feedUrl) { return null; }
+          var key = Feed.normalizeFeedUrl(feedUrl);
+          if (seen[key]) { return null; }
+          seen[key] = true;
+          return {
+            title: title.slice(0, 200),
+            publisher: Feed.stripHtml(item.author || item.publisher || '').slice(0, 120),
+            description: Feed.stripHtml(item.description || '').slice(0, 280),
+            feedUrl: feedUrl,
+            artUrl: directoryMediaUrl(item.scaled_logo_url || item.logo_url || item.artUrl || '')
+          };
+        }).filter(function (item) { return !!item; }).slice(0, DIRECTORY_RESULT_LIMIT);
+        return results;
+      }).then(function (results) {
+        clearTimeout(timer);
+        resolve(results);
+      }, function (err) {
+        clearTimeout(timer);
+        reject({ code: ctrl && ctrl.signal.aborted ? 'timeout' : (err && err.code) || 'network' });
+      });
+    });
   }
   function fetchFeedText(url) {
     return new Promise(function (resolve, reject) {
@@ -477,6 +575,7 @@
   /* ---- preview (Add by RSS) ---- */
   function renderPreview() {
     previewBox.textContent = '';
+    previewBox.classList.remove('pw__preview--results');
     if (!preview) { previewBox.hidden = true; return; }
     previewBox.hidden = false;
     var p = preview;
@@ -549,6 +648,7 @@
   }
   function renderSearchResults(res) {
     previewBox.textContent = '';
+    previewBox.classList.remove('pw__preview--results');
     preview = null;
     if (!res.shows.length && !res.episodes.length) { previewBox.hidden = true; return; }
     previewBox.hidden = false;
@@ -569,6 +669,85 @@
     });
     if (res.truncated) { list.appendChild(el('p', 'pw__previewpub', 'More matches exist · نتایج بیشتری هست')); }
     previewBox.appendChild(list);
+  }
+  function feedIdentity(url) {
+    return Feed.normalizeFeedUrl(url).replace(/^https?:/i, '');
+  }
+  function isSubscribedFeed(url) {
+    var wanted = feedIdentity(url), st = store.getState(), found = false;
+    st.subscriptions.forEach(function (id) {
+      var sh = st.shows[id];
+      if (!sh) { return; }
+      if (feedIdentity(sh.feedUrl || '') === wanted || feedIdentity(sh.resolvedFeedUrl || '') === wanted) { found = true; }
+    });
+    return found;
+  }
+  function addDirectoryFeed(result, button) {
+    var added = false;
+    button.disabled = true;
+    button.textContent = 'Adding… · در حال افزودن…';
+    addFeed(result.feedUrl).then(function (parsed) {
+      var dupe = resolvedDupe(parsed, result.feedUrl);
+      if (!store.isSubscribed(parsed.show.id) && !dupe) {
+        adoptFeed(parsed);
+        store.subscribe(parsed.show.id);
+        added = true;
+      }
+      button.textContent = 'Added · افزوده شد';
+      button.classList.add('is-added');
+      showNote(!added
+        ? 'This podcast is already in your library · این پادکست از قبل در کتابخانه‌تان است'
+        : 'Podcast added to your library · پادکست به کتابخانه اضافه شد');
+      renderLibrary();
+    }, function (err) {
+      button.disabled = false;
+      button.textContent = 'Try again · تلاش دوباره';
+      showNote(Feed.errorText(err && err.code));
+    });
+  }
+  function renderDirectoryResults(results, query) {
+    preview = null;
+    previewBox.textContent = '';
+    previewBox.classList.add('pw__preview--results');
+    previewBox.hidden = false;
+    var head = el('div', 'pw__directory-head');
+    var headTitle = el('span', 'pw__directory-title', 'DISCOVER · کشف پادکست');
+    var count = el('span', 'pw__directory-count', String(results.length));
+    head.appendChild(headTitle); head.appendChild(count);
+    var queryLine = el('p', 'pw__directory-query', 'Results for “' + query + '”');
+    queryLine.dir = 'auto';
+    previewBox.appendChild(head);
+    previewBox.appendChild(queryLine);
+    if (!results.length) {
+      previewBox.appendChild(el('p', 'pw__empty', 'No podcasts found. Try another name or topic · پادکستی پیدا نشد؛ نام یا موضوع دیگری را امتحان کنید'));
+      return;
+    }
+    var list = el('div', 'pw__directory-list');
+    results.forEach(function (result) {
+      var card = el('article', 'pw__directory-card');
+      var art = el('span', 'pw__art pw__directory-art');
+      artStyle(art);
+      fillArt(art, result.artUrl, directoryInitials(result.title));
+      var meta = el('div', 'pw__directory-meta');
+      meta.appendChild(el('h4', 'pw__directory-name', result.title));
+      if (result.publisher) { meta.appendChild(el('p', 'pw__directory-author', result.publisher)); }
+      if (result.description) { meta.appendChild(el('p', 'pw__directory-description', result.description)); }
+      var add = el('button', 'pw__directory-add');
+      add.type = 'button';
+      add.setAttribute('aria-label', 'Add ' + result.title + ' to my podcasts · افزودن به کتابخانه');
+      if (isSubscribedFeed(result.feedUrl)) {
+        add.disabled = true;
+        add.classList.add('is-added');
+        add.textContent = 'Added · افزوده شد';
+      } else {
+        add.textContent = 'Add · افزودن';
+        add.addEventListener('click', function () { addDirectoryFeed(result, add); });
+      }
+      card.appendChild(art); card.appendChild(meta); card.appendChild(add);
+      list.appendChild(card);
+    });
+    previewBox.appendChild(list);
+    previewBox.appendChild(el('p', 'pw__directory-source', 'Public podcast directory · فهرست عمومی پادکست‌ها'));
   }
   /* Same feed reachable under two URL spellings (http/https, itunes:new-feed-url
      redirect) parses to a show whose self-resolved URL matches an existing
@@ -595,13 +774,36 @@
     renderPreview();
     var url = Feed.looksLikeUrl(text);
     if (!url) {
-      var res = localSearch(text);
-      renderSearchResults(res);
-      if (!res.shows.length && !res.episodes.length) {
-        showNote('No matches in your library · در کتابخانه‌تان چیزی یافت نشد');
-      } else {
-        searchNote.hidden = true;
+      if (searchMode === 'library') {
+        var res = localSearch(text);
+        renderSearchResults(res);
+        if (!res.shows.length && !res.episodes.length) {
+          showNote('No matches in your library · در کتابخانه‌تان چیزی یافت نشد');
+        } else {
+          searchNote.hidden = true;
+        }
+        return;
       }
+      busy = true;
+      addBtn.disabled = true;
+      searchInput.disabled = true;
+      discoverModeBtn.disabled = true;
+      libraryModeBtn.disabled = true;
+      showNote('Searching public podcasts… · در حال جست‌وجو در پادکست‌های عمومی…');
+      searchDirectory(text).then(function (results) {
+        renderDirectoryResults(results, text);
+        searchNote.hidden = true;
+      }, function (err) {
+        showNote(err && err.code === 'timeout'
+          ? 'Podcast search took too long. Try again · جست‌وجو طول کشید؛ دوباره تلاش کنید'
+          : 'Podcast search is unavailable right now. Try again · جست‌وجوی پادکست فعلاً در دسترس نیست؛ دوباره تلاش کنید');
+      }).then(function () {
+        busy = false;
+        addBtn.disabled = false;
+        searchInput.disabled = false;
+        discoverModeBtn.disabled = false;
+        libraryModeBtn.disabled = false;
+      });
       return;
     }
     if (!/^https:\/\//i.test(url)) { showNote(Feed.errorText('invalid-url')); return; }
@@ -1357,6 +1559,7 @@
     if (opts.showId) { openShow(opts.showId, returnFocus); }
     else if (pendingFollow) {
       searchInput.value = pendingFollow;
+      updateSearchAction();
       pendingFollow = '';
       showNote('Feed ready to add · فید آمادهٔ افزودن است');
       searchInput.focus();

@@ -18,3 +18,18 @@ untouched. Play buttons only dispatch `podcast:play` and show a marked Stage-2B
 placeholder. With the local dev flag on, first run seeds subscriptions plus one
 partial and one completed sample progress entry; otherwise the library starts
 empty.
+
+## Public podcast discovery
+
+The library search has two scopes: **Discover** searches the public gPodder.net
+podcast directory, while **My library** searches the visitor's subscriptions and
+cached episodes. A result shows its artwork, title, author and a short description;
+Add sends its RSS URL through the existing `void-podcast` Worker, feed parser and
+subscription store. Pasted RSS URLs still use the same direct-add flow.
+
+Discovery calls `https://gpodder.net/search.json` from the browser. The service
+allows public, unauthenticated JSON searches with CORS, so this feature adds no
+API secret, D1 table or Worker route. Search terms go to gPodder.net. Directory
+results are a public-catalogue index, not a complete crawl of every podcast site.
+Only feeds accepted by the existing HTTPS-only Worker can be added; insecure or
+unreachable feeds show the existing feed error and are not subscribed.
