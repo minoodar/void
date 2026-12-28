@@ -33,7 +33,7 @@
   /* The version that carries mergeShelf and applyPayload. A device that has not
      opened the podcast window has not loaded the store yet, so this file names the
      same cache key index.html and void-domains.js use — the two must move together. */
-  var STORE_SRC = 'podcast-store.js?v=20261206c';
+  var STORE_SRC = 'podcast-store.js?v=20261206c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce';
   var PENDING_KEY = 'voidSignals.pendingShelf.v1';
   /* The Worker stores up to 65536 bytes and has its own ladder for anything bigger.
      Stopping well short of that here means a real shelf arrives intact rather than

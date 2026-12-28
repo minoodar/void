@@ -643,7 +643,7 @@
      the compiled segment tables, the palette, the taper and line-gain constants, evalCubic and
      easeInOutCubic — and keeps its own morph state on a private canvas, so the two never fight
      over one frame budget. Nothing here mutates VoidFilaments or the disc. */
-  var FIL_SCRIPT = 'void-filaments.js?v=20261204b';
+  var FIL_SCRIPT = 'void-filaments.js?v=20261204b&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce';
   var PRESENCE_FILL = 0.72;   /* the engine's own envelope: 1.0 of the disc's own geometry */
   var PRESENCE_ALPHA = 0.66;  /* master alpha: restrained, never a bright fill */
   var PRESENCE_WEIGHT = 2.35; /* widths are tuned for a 440px disc; a 62px mark needs lifting */

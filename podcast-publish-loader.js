@@ -31,7 +31,7 @@
 (function (G) {
   'use strict';
 
-  var VERSION = '20261123a';
+  var VERSION = 'ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce';
   var FLAG = 'publishPreview';
 
   function enabled() {

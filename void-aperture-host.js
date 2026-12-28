@@ -30,7 +30,7 @@
 (function (global, doc) {
   'use strict';
 
-  var KEY = '20261204b';
+  var KEY = 'ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce';
   var POLL_MS = 500;
   var DOORBELLS = ['voidmusic:playing', 'voidmusic:mode', 'voidmusic:ownerchange',
     'voidmusic:track', 'podcast:playing', 'podcast:episode'];

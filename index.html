@@ -37,17 +37,17 @@
     }
     window.__VOID_LOCAL_API__ = !!base;
     window.__VOID_PODCAST_FLAG__ = !/[?&]podcast=(?:0|false)(?:&|#|$)/.test(location.search);
-    if (window.__VOID_PODCAST_FLAG__) { document.write('<link rel="stylesheet" href="podcast-emblem.css?v=20261116">'); }
+    if (window.__VOID_PODCAST_FLAG__) { document.write('<link rel="stylesheet" href="podcast-emblem.css?v=20261116&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">'); }
   })();</script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="void-music.css?v=20261210a">
-  <link rel="stylesheet" href="void-letters.css?v=20261109">
-  <link rel="stylesheet" href="void-admin.css?v=20261127">
-  <link rel="stylesheet" href="void-tv.css?v=20261210a">
-  <link rel="stylesheet" href="void-glass.css?v=20261202a">
-  <script src="void-tv.js?v=20261108"></script>
+  <link rel="stylesheet" href="void-music.css?v=20261210a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-letters.css?v=20261109&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-admin.css?v=20261127&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-tv.css?v=20261210a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-glass.css?v=20261202a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <script src="void-tv.js?v=20261108&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
   <style>
     html, body { height: 100%; margin: 0; overflow: hidden; }
     body {
@@ -856,13 +856,13 @@
     }
 
   </style>
-  <link rel="stylesheet" href="void-domains.css">
-  <link rel="stylesheet" href="void-source-divides.css?v=20261115">
-  <link rel="stylesheet" href="void-support.css?v=20261115">
-  <link rel="stylesheet" href="void-destinations.css?v=20261202a">
+  <link rel="stylesheet" href="void-domains.css?void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-source-divides.css?v=20261115&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-support.css?v=20261115&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <link rel="stylesheet" href="void-destinations.css?v=20261202a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
   <!-- Intelligence panel: the same glass tokens as the other windows, its own file, so
        retiring the assistant is three tags and one dialog rather than a surgery. -->
-  <link rel="stylesheet" href="void-intelligence.css?v=20261210a">
+  <link rel="stylesheet" href="void-intelligence.css?v=20261210a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
 </head>
 <body>
   <noscript>Void needs JavaScript to play audio and render the visualizer.</noscript>
@@ -1193,8 +1193,8 @@
 
   <button id="void-reopen" type="button" hidden>Open music</button>
 
-  <script src="void-music.js?v=20261215a"></script>
-  <script src="void-music-viz.js?v=20261123a"></script>
+  <script src="void-music.js?v=20261215a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
+  <script src="void-music-viz.js?v=20261123a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
   <script>
     (function () {
       'use strict';
@@ -2018,35 +2018,35 @@
       });
     })();
   </script>
-  <script src="void-invite.js"></script>
-  <script src="void-letters-api.js?v=20261109" defer></script>
-  <script src="void-letters.js?v=20261125" defer></script>
-  <script src="void-artwork.js" defer></script>
+  <script src="void-invite.js?void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
+  <script src="void-letters-api.js?v=20261109&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-letters.js?v=20261125&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-artwork.js?void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Public Signals: ambient stars for the messages the Worker serves at /signals/*.
        The credential it carries is an anonymous visitor token kept in this browser
        only — no account, nothing derived from the IP. Removable as one pair of tags.
        Loaded before void-admin.js so the admin bundle sees it present and skips
        injecting a second copy of the same API module. -->
-  <link rel="stylesheet" href="void-signals-public.css?v=20261203a">
-  <script src="void-signals-api.js?v=20261206c" defer></script>
+  <link rel="stylesheet" href="void-signals-public.css?v=20261203a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <script src="void-signals-api.js?v=20261206c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- The podcast shelf that rides an identity transfer: reads the local shelf when this
        device makes a code, writes the one it is handed when this device spends a code.
        Loaded before the public layer, which asks it for both. No UI of its own. -->
-  <script src="void-podcast-transfer.js?v=20261206c" defer></script>
-  <script src="void-signals-public.js?v=20261206c" defer></script>
-  <script src="void-admin.js?v=20261203a" defer></script>
-  <script src="void-source-divides.js?v=20261115"></script>
-  <script src="podcast-layout.js?v=20261116fix"></script>
-  <script src="podcast-emblem.js?v=20261116fix"></script>
-  <script src="void-domains.js?v=20261224-discovery2"></script>
+  <script src="void-podcast-transfer.js?v=20261206c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-signals-public.js?v=20261206c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-admin.js?v=20261203a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-source-divides.js?v=20261115&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
+  <script src="podcast-layout.js?v=20261116fix&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
+  <script src="podcast-emblem.js?v=20261116fix&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
+  <script src="void-domains.js?v=20261224-discovery2&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce"></script>
   <!-- Publishing preview: self-gating, inert without ?publishPreview=1 on a loopback origin or on this published site (opt-in demo). -->
-  <script src="podcast-publish-loader.js?v=20261124a" defer></script>
-  <script src="void-qr.js?v=20261115" defer></script>
-  <script src="void-support.js?v=20261208a" defer></script>
+  <script src="podcast-publish-loader.js?v=20261124a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-qr.js?v=20261115&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-support.js?v=20261208a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Destinations menu: opens the window above and keeps the player's shortcuts quiet
        while it is open. Loaded after void-support.js so the Support row this module
        renders is bound by the panel that owns it. No payment logic lives here. -->
-  <script src="void-destinations.js?v=20261204c" defer></script>
+  <script src="void-destinations.js?v=20261204c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Void Intelligence: awakens the triangle above and binds the window after it. Nothing
        is fetched on page load — the Turnstile widget is armed when the panel first opens and
        the model is called only when the visitor presses send. It owns no audio, no queue and
@@ -2054,24 +2054,24 @@
        (IndexedDB on this origin, no identifiers) and restored on the next visit; if that
        database is unavailable the panel keeps the conversation in memory for the page's life.
        Retire the feature by deleting these three tags and the dialog. -->
-  <script src="void-intelligence-store.js?v=20261209i" defer></script>
-  <script src="void-intelligence.js?v=20261210a" defer></script>
+  <script src="void-intelligence-store.js?v=20261209i&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
+  <script src="void-intelligence.js?v=20261210a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- The anonymous identity coin, 8px under the fullscreen control: a drawn
        crescent at rest, the Cosmic Compass once revealed. Delegates to
        void-signals-public.js: no token handling, QR drawing or transfer logic
        here. -->
-  <link rel="stylesheet" href="void-identity.css?v=20261130c">
-  <script src="void-identity.js?v=20261206c" defer></script>
+  <link rel="stylesheet" href="void-identity.css?v=20261130c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce">
+  <script src="void-identity.js?v=20261206c&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Aperture identity layer: only the host is loaded. It is OFF by default and
        injects void-aperture.css + void-filaments.js + void-aperture.js itself when the
        visitor opts in with ?aperture=1; with no opt-in it touches no DOM and starts no timer.
        The host also measures the permanent black Void disc and hands the layer its exact
        centre and radius, so the identity is inscribed in the disc rather than near it. -->
-  <script src="void-aperture-host.js?v=20261204b" defer></script>
+  <script src="void-aperture-host.js?v=20261204b&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Living Sky engine: local clock, bounded atmospheric drift and the three
        listening states, read only through the public APIs of the modules it
        observes. It owns no audio, no queue and no player state. -->
-  <script src="void-sky.js?v=20261205a" defer></script>
+  <script src="void-sky.js?v=20261205a&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
   <!-- Three-state ambient sky, one permanent black core. Deep Presence is the
        entry sky: a few large, indistinct fields of very dark navy and petroleum
        blue, drifting too slowly to notice. While a podcast plays it becomes
@@ -2081,6 +2081,6 @@
        visitor sees the same sky. No UI.
        ?voidsky=off disables the sky. Remove this tag (and the file) to retire
        the feature. -->
-  <script src="void-sky-variants.js?v=20261206b" defer></script>
+  <script src="void-sky-variants.js?v=20261206b&void-release=ca8075a11d64fdde3a1f84ce25c6c05dc6e9b9ce" defer></script>
 </body>
 </html>
