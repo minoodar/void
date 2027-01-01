@@ -16,6 +16,7 @@
 
   const NS = 'http://www.w3.org/2000/svg';
   const EXT = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav|weba)$/i;
+  const AUDIO_MIME_BY_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav', weba: 'audio/webm' };
   const PICKER_TYPES = [{
     description: 'Audio',
     accept: { 'audio/*': ['.mp3', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac', '.wav', '.weba'] }
@@ -84,6 +85,8 @@
   Object.assign(EN, {
     voidMusicErrPrompt: 'Access to this folder has not been granted yet', voidMusicErrDenied: 'Access to this folder was denied',
     voidMusicErrGone: 'This file is no longer in the folder', voidMusicErrUnreadable: 'This file could not be read',
+    voidMusicNoPlayableFiles: 'No selected file is a supported audio format.', voidMusicSkippedFiles: '{n} unsupported file(s) skipped.',
+    voidMusicPlaybackBlocked: 'The browser blocked playback. Tap Play to try again.', voidMusicEmptyQueue: 'Choose audio files with Play or Add files to start listening.',
     voidMusicErrNoRoot: 'The folder this track came from is no longer known', voidMusicGrantAction: 'Click to grant access',
     voidMusicRegrantOk: 'Access granted — playback continues', voidMusicAddedN: '{n} tracks added',
     voidMusicSkippedOther: '{n} non-audio files skipped', voidMusicScanDeep: '{n} folders were too deep to scan',
@@ -454,6 +457,24 @@
   /* ------------------------------------------------------------------ */
   function trackById(id) { for (let i = 0; i < S.tracks.length; i++) if (S.tracks[i].id === id) return S.tracks[i]; return null; }
   function isAudioName(name, file) { return EXT.test(name || '') || !!(file && file.type && file.type.indexOf('audio/') === 0); }
+  let audioCapabilityProbe = null;
+  function isPlayableAudioFile(file, audioProbe) {
+    if (!file || !isAudioName(file.name, file)) return false;
+    const extMatch = /\.([^.]+)$/.exec(file.name || '');
+    const extMime = extMatch && AUDIO_MIME_BY_EXT[extMatch[1].toLowerCase()];
+    const fileMime = /^audio\/(?!\*$)[^\s]+$/i.test(file.type || '') ? file.type : '';
+    if (!fileMime && !extMime) return false;
+    let probe = audioProbe || audioCapabilityProbe;
+    if (!probe) { try { audioCapabilityProbe = probe = document.createElement('audio'); } catch (e) {} }
+    if (!probe || typeof probe.canPlayType !== 'function') return !!(fileMime || extMime);
+    const candidates = [];
+    if (extMime) candidates.push(extMime);
+    if (fileMime && candidates.indexOf(fileMime) < 0) candidates.push(fileMime);
+    for (let i = 0; i < candidates.length; i++) {
+      try { if (probe.canPlayType(candidates[i])) return true; } catch (e) {}
+    }
+    return false;
+  }
 
   // یک پوشه = یک ریشه؛ مجوزِ خواندن فقط برای ریشه گرفته می‌شود و همهٔ فایل‌های زیرش را می‌پوشاند
   function newScan() { return { audio: 0, other: 0, tooDeep: 0, dirErrors: 0, denied: false }; }
@@ -548,7 +569,7 @@
       const url = typeof en.url === 'string' && en.url ? en.url : null;
       let f = en.file || null, h = en.handle || null;
       const name = en.name || (h && h.name) || (f && f.name) || (url ? urlToName(url) : '');
-      if (!url && !isAudioName(name, f)) continue;
+      if (!url && (f ? !isPlayableAudioFile(f) : !isAudioName(name))) continue;
       let dup = false;
       const cands = byName.get(name);
       if (cands) for (const tr of cands) {
@@ -599,12 +620,40 @@
       try {
         const hs = await window.showOpenFilePicker({ multiple: true, types: PICKER_TYPES });
         playbackLog('file-picker-resolved', { count: hs.length });
-        await addEntries(hs.map(function (h) { return { handle: h }; }), { playFirst: true });
+        await addPickedHandles(hs);
         return;
       } catch (e) { playbackLog('file-picker-error', { name: e && e.name || 'Error', message: e && e.message || String(e) }); if (e && e.name === 'AbortError') return; }
     }
     els.file.value = '';
     els.file.click();
+  }
+  async function addPickedHandles(handles) {
+    let skipped = 0;
+    const entries = [];
+    for (const handle of handles || []) {
+      try {
+        const file = await handle.getFile();
+        if (!isPlayableAudioFile(file)) { skipped++; continue; }
+        entries.push({ handle: handle });
+      } catch (e) { skipped++; }
+    }
+    if (!entries.length) {
+      if (skipped) toast(L('voidMusicNoPlayableFiles'));
+      return { added: 0, skipped: skipped, cancelled: !skipped };
+    }
+    const added = await addEntries(entries, { playFirst: true });
+    if (skipped) toast(L('voidMusicSkippedFiles').replace('{n}', String(skipped)));
+    return { added: added, skipped: skipped, cancelled: false };
+  }
+  async function addPickedFiles(fileList, opts) {
+    const files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return { added: 0, skipped: 0, cancelled: true };
+    const playable = files.filter(function (file) { return isPlayableAudioFile(file); });
+    const skipped = files.length - playable.length;
+    if (!playable.length) { toast(L('voidMusicNoPlayableFiles')); return { added: 0, skipped: skipped, cancelled: false }; }
+    const added = await addEntries(playable.map(function (file) { return { file: file }; }), opts || { playFirst: true });
+    if (skipped) toast(L('voidMusicSkippedFiles').replace('{n}', String(skipped)));
+    return { added: added, skipped: skipped, cancelled: false };
   }
   async function pickFolder() {
     if (window.showDirectoryPicker) {
@@ -829,6 +878,7 @@
     catch (e) {
       playbackLog('audio-play-rejected', { name: e && e.name || 'Error', message: e && e.message || String(e), readyState: a.readyState, paused: a.paused, ended: a.ended, muted: a.muted, volume: a.volume, mediaError: a.error ? { code: a.error.code, message: a.error.message || '' } : null });
       if (remote && tok === S.token) emitRemote(e && e.name === 'NotAllowedError' ? 'blocked' : 'error', { code: e && e.name || 'play-rejected', message: e && e.message || String(e) });
+      if (!remote && e && e.name === 'NotAllowedError') toast(L('voidMusicPlaybackBlocked'));
       if (a.paused) releasePlayback();
     }
     if (tok !== S.token) return;
@@ -922,15 +972,24 @@
     playId(tr.id);
   }
   function onAudioError() {
-    playbackLog('audio-error-handler', { readyState: S.audio ? S.audio.readyState : 0, paused: S.audio ? S.audio.paused : true, mediaError: S.audio && S.audio.error ? { code: S.audio.error.code, message: S.audio.error.message || '' } : null });
+    const a = S.audio;
+    const err = a && a.error;
+    playbackLog('audio-error-handler', { readyState: a ? a.readyState : 0, paused: a ? a.paused : true, mediaError: err ? { code: err.code, message: err.message || '' } : null });
     releasePlayback();
     const tr = trackById(S.curId);
     if (tr && tr.url) {
-      const err = S.audio && S.audio.error;
       emitRemote('error', { code: err ? err.code : 0, message: err && err.message || '' });
       return;                                                   // منبعِ دور «خراب» علامت نمی‌خورد: دکمهٔ تلاش دوباره دارد
     }
-    if (tr && S.audio && S.audio.src) trackFailed(tr, 'voidMusicUnsupported');
+    // Only an actual fatal MediaError for the currently selected local URL is
+    // a failed track. Abort and play()-promise rejections remain retryable.
+    const failedUrl = S.url;
+    const fatalMediaError = !!(err && (err.code === 2 || err.code === 3 || err.code === 4));
+    if (!tr || !a || !a.src || !fatalMediaError || !failedUrl || a.currentSrc !== failedUrl) return;
+    trackFailed(tr, 'voidMusicUnsupported');
+    S.url = null;
+    try { a.pause(); a.removeAttribute('src'); a.load(); } catch (e) {}
+    try { URL.revokeObjectURL(failedUrl); } catch (e) {}
   }
 
   /* فاز ۲B.۴ (گزینه B): دکمه‌های Prev/Next درِ متحرک، با میهمانِ مالک به
@@ -1272,7 +1331,7 @@
     els.widget = mkBtn('vm-cbtn vm-widget-btn', 'voidMusicShowWidget', icon(ICON.orbit));
     els.widget.setAttribute('aria-pressed', 'false');
     els.corner.append(els.fs, els.widget);
-    els.file = el('input', 'vm-sr', { type: 'file', accept: 'audio/*,.flac,.m4a,.opus', multiple: '', tabindex: '-1', 'aria-hidden': 'true' });
+    els.file = el('input', 'vm-sr', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.weba', multiple: '', tabindex: '-1', 'aria-hidden': 'true' });
     els.folder = el('input', 'vm-sr', { type: 'file', webkitdirectory: '', multiple: '', tabindex: '-1', 'aria-hidden': 'true' });
 
     dock.append(els.arc, els.seek, els.time, els.clock, els.vol, els.prev, els.play, els.next, els.queueBtn, els.open, els.openLabel, els.volPop, els.queuePop, els.soundPop, els.toast);
@@ -2241,7 +2300,8 @@
       li.append(main, rate, x);
       els.list.appendChild(li);
     });
-    if (!shown && S.tracks.length) { const em = el('li', 'vm-empty'); em.textContent = L('voidMusicNoResults'); els.list.appendChild(em); }
+    if (!S.tracks.length) { const em = el('li', 'vm-empty'); em.textContent = L('voidMusicEmptyQueue'); els.list.appendChild(em); }
+    else if (!shown) { const em = el('li', 'vm-empty'); em.textContent = L('voidMusicNoResults'); els.list.appendChild(em); }
     els.searchRow.hidden = !S.tracks.length;                       // بدون آهنگ، جستجو لازم نیست
     els.searchX.hidden = !S.query;
     els.searchCount.textContent = !S.tracks.length ? '' : (toks.length ? shown + ' / ' + S.tracks.length : String(S.tracks.length));
@@ -2530,7 +2590,11 @@
       if (S.copyMode && navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
       relabel(); armPop();
     });
-    els.file.addEventListener('change', function () { addEntries(Array.prototype.map.call(els.file.files, function (f) { return { file: f }; }), { playFirst: true }); });
+    els.file.addEventListener('change', function () {
+      const files = Array.prototype.slice.call(els.file.files || []);
+      els.file.value = '';
+      addPickedFiles(files, { playFirst: true });
+    });
     els.folder.addEventListener('change', function () {
       // بدونِ سقف: هر فایلِ صوتیِ انتخاب‌شده وارد می‌شود و شمارشِ ردشده‌ها گزارش می‌شود
       const all = Array.prototype.slice.call(els.folder.files || []);
@@ -3164,6 +3228,7 @@
     _test: {
       S: S, newScan: newScan, walkDir: walkDir, addFolderHandle: addFolderHandle, addEntries: addEntries,
       grant: grant, fileOf: fileOf, trackFailed: trackFailed, regrantAndPlay: regrantAndPlay,
+      isPlayableAudioFile: isPlayableAudioFile, addPickedFiles: addPickedFiles, addPickedHandles: addPickedHandles, pickFiles: pickFiles,
       probePermissions: probePermissions, grantAllRoots: grantAllRoots, renderQueue: renderQueue,
       seekBy: seekBy,                              /* فاز ۲B.۴: مسیرِ ± ثانیه (کلیدها و آزمون) */
       FAIL_KEY: FAIL_KEY, FAIL_GRANTABLE: FAIL_GRANTABLE, SCAN_MAX_DEPTH: SCAN_MAX_DEPTH, FAIL_STREAK_MAX: FAIL_STREAK_MAX
